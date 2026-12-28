@@ -1,11 +1,21 @@
-"""Consent-gated local recording metadata registry."""
+"""Persistent, consent-gated local dataset registry and review workflow."""
+from __future__ import annotations
+
+import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from enum import StrEnum
 from hashlib import sha256
 from pathlib import Path
 
 from .consent import ConsentScope
 from .ledger import ConsentLedger
+
+
+class ReviewStatus(StrEnum):
+    PENDING = "pending"
+    APPROVED = "approved"
+    REJECTED = "rejected"
 
 
 @dataclass(frozen=True, slots=True)
@@ -18,31 +28,174 @@ class DatasetAsset:
     sample_rate_hz: int
     consent_grant_id: str
     registered_at: datetime
+    review_status: ReviewStatus = ReviewStatus.PENDING
+    reviewed_at: datetime | None = None
+    reviewer: str | None = None
+    review_note: str | None = None
+
+
+def _digest_file(path: Path) -> str:
+    digest = sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+class DatasetRegistry:
+    """SQLite metadata registry. Audio remains at its local filesystem path."""
+
+    def __init__(self, database_path: str | Path, ledger: ConsentLedger):
+        self.database_path = Path(database_path).expanduser().resolve()
+        self.database_path.parent.mkdir(parents=True, exist_ok=True)
+        self.ledger = ledger
+        self._initialize()
+
+    def _connect(self):
+        db = sqlite3.connect(self.database_path, timeout=10)
+        db.row_factory = sqlite3.Row
+        return db
+
+    def _initialize(self):
+        with self._connect() as db:
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS dataset_assets (
+                    asset_id TEXT PRIMARY KEY,
+                    subject_id TEXT NOT NULL,
+                    local_path TEXT NOT NULL,
+                    sha256 TEXT NOT NULL,
+                    duration_seconds REAL NOT NULL CHECK(duration_seconds > 0),
+                    sample_rate_hz INTEGER NOT NULL CHECK(sample_rate_hz > 0),
+                    consent_grant_id TEXT NOT NULL,
+                    registered_at TEXT NOT NULL,
+                    review_status TEXT NOT NULL CHECK(review_status IN ('pending','approved','rejected')),
+                    reviewed_at TEXT,
+                    reviewer TEXT,
+                    review_note TEXT
+                )
+            """)
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS dataset_review_events (
+                    event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    asset_id TEXT NOT NULL,
+                    status TEXT NOT NULL CHECK(status IN ('approved','rejected')),
+                    reviewer TEXT NOT NULL,
+                    note TEXT NOT NULL,
+                    occurred_at TEXT NOT NULL,
+                    FOREIGN KEY(asset_id) REFERENCES dataset_assets(asset_id)
+                )
+            """)
+
+    @staticmethod
+    def _from_row(row: sqlite3.Row) -> DatasetAsset:
+        return DatasetAsset(
+            asset_id=row["asset_id"], subject_id=row["subject_id"],
+            local_path=row["local_path"], sha256=row["sha256"],
+            duration_seconds=row["duration_seconds"], sample_rate_hz=row["sample_rate_hz"],
+            consent_grant_id=row["consent_grant_id"],
+            registered_at=datetime.fromisoformat(row["registered_at"]),
+            review_status=ReviewStatus(row["review_status"]),
+            reviewed_at=datetime.fromisoformat(row["reviewed_at"]) if row["reviewed_at"] else None,
+            reviewer=row["reviewer"], review_note=row["review_note"],
+        )
+
+    def register(self, path: str | Path, *, asset_id: str, subject_id: str,
+                 duration_seconds: float, sample_rate_hz: int,
+                 consent_grant_id: str) -> DatasetAsset:
+        grant = self.ledger.require(consent_grant_id, ConsentScope.BASE_VOICE_TRAINING)
+        if grant.subject_id != subject_id:
+            raise PermissionError("consent subject does not match recording subject")
+        if not asset_id.strip():
+            raise ValueError("asset_id must not be empty")
+        if duration_seconds <= 0 or sample_rate_hz < 16000:
+            raise ValueError("recording duration must be positive and sample rate at least 16000 Hz")
+        file_path = Path(path).expanduser().resolve(strict=True)
+        if not file_path.is_file():
+            raise ValueError("recording path must be a file")
+        now = datetime.now(timezone.utc)
+        asset = DatasetAsset(asset_id, subject_id, str(file_path), _digest_file(file_path),
+                             duration_seconds, sample_rate_hz, consent_grant_id, now)
+        with self._connect() as db:
+            db.execute("""
+                INSERT INTO dataset_assets
+                (asset_id,subject_id,local_path,sha256,duration_seconds,sample_rate_hz,
+                 consent_grant_id,registered_at,review_status)
+                VALUES (?,?,?,?,?,?,?,?,?)
+            """, (asset.asset_id, asset.subject_id, asset.local_path, asset.sha256,
+                  asset.duration_seconds, asset.sample_rate_hz, asset.consent_grant_id,
+                  asset.registered_at.isoformat(), asset.review_status.value))
+        return asset
+
+    def get(self, asset_id: str) -> DatasetAsset:
+        with self._connect() as db:
+            row = db.execute("SELECT * FROM dataset_assets WHERE asset_id=?", (asset_id,)).fetchone()
+        if row is None:
+            raise KeyError(f"unknown dataset asset: {asset_id}")
+        return self._from_row(row)
+
+    def list_assets(self, status: ReviewStatus | None = None) -> list[DatasetAsset]:
+        with self._connect() as db:
+            if status is None:
+                rows = db.execute("SELECT * FROM dataset_assets ORDER BY registered_at, asset_id").fetchall()
+            else:
+                rows = db.execute("SELECT * FROM dataset_assets WHERE review_status=? ORDER BY registered_at, asset_id",
+                                  (status.value,)).fetchall()
+        return [self._from_row(row) for row in rows]
+
+    def review(self, asset_id: str, *, approve: bool, reviewer: str, note: str = "") -> DatasetAsset:
+        if not reviewer.strip():
+            raise ValueError("reviewer must not be empty")
+        now = datetime.now(timezone.utc)
+        status = ReviewStatus.APPROVED if approve else ReviewStatus.REJECTED
+        with self._connect() as db:
+            row = db.execute("SELECT * FROM dataset_assets WHERE asset_id=?", (asset_id,)).fetchone()
+            if row is None:
+                raise KeyError(f"unknown dataset asset: {asset_id}")
+            if row["review_status"] != ReviewStatus.PENDING.value:
+                raise ValueError("only pending assets can be reviewed")
+            db.execute("""
+                UPDATE dataset_assets SET review_status=?, reviewed_at=?, reviewer=?, review_note=?
+                WHERE asset_id=? AND review_status='pending'
+            """, (status.value, now.isoformat(), reviewer.strip(), note, asset_id))
+            db.execute("""
+                INSERT INTO dataset_review_events(asset_id,status,reviewer,note,occurred_at)
+                VALUES(?,?,?,?,?)
+            """, (asset_id, status.value, reviewer.strip(), note, now.isoformat()))
+        return self.get(asset_id)
+
+    def review_events(self, asset_id: str) -> list[dict[str, str]]:
+        with self._connect() as db:
+            rows = db.execute("""
+                SELECT status, reviewer, note, occurred_at FROM dataset_review_events
+                WHERE asset_id=? ORDER BY event_id
+            """, (asset_id,)).fetchall()
+        return [dict(row) for row in rows]
+
+    def training_assets(self, *, subject_id: str) -> list[DatasetAsset]:
+        """Return approved assets only, rechecking consent and file integrity now."""
+        candidates = [asset for asset in self.list_assets(ReviewStatus.APPROVED)
+                      if asset.subject_id == subject_id]
+        eligible = []
+        for asset in candidates:
+            grant = self.ledger.require(asset.consent_grant_id, ConsentScope.BASE_VOICE_TRAINING)
+            if grant.subject_id != subject_id:
+                raise PermissionError("consent subject does not match dataset subject")
+            path = Path(asset.local_path)
+            if not path.is_file():
+                raise FileNotFoundError(f"dataset audio is missing: {asset.asset_id}")
+            if _digest_file(path) != asset.sha256:
+                raise ValueError(f"dataset audio changed after registration: {asset.asset_id}")
+            eligible.append(asset)
+        return eligible
 
 
 def register_recording(path: str | Path, *, asset_id: str, subject_id: str,
                        duration_seconds: float, sample_rate_hz: int,
-                       consent_grant_id: str,
-                       ledger: ConsentLedger) -> DatasetAsset:
-    """Register a local recording only after a live ledger check.
-
-    Passing a previously-issued in-memory grant is intentionally insufficient:
-    revocation must take effect even when callers retain stale objects.
-    """
-    grant = ledger.require(consent_grant_id, ConsentScope.BASE_VOICE_TRAINING)
-    if grant.subject_id != subject_id:
-        raise PermissionError("consent subject does not match recording subject")
-    if not asset_id.strip():
-        raise ValueError("asset_id must not be empty")
-    file_path = Path(path).expanduser().resolve(strict=True)
-    if not file_path.is_file():
-        raise ValueError("recording path must be a file")
-    if duration_seconds <= 0 or sample_rate_hz <= 0:
-        raise ValueError("recording metadata must be positive")
-    digest = sha256()
-    with file_path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return DatasetAsset(asset_id, subject_id, str(file_path), digest.hexdigest(),
-                        duration_seconds, sample_rate_hz, consent_grant_id,
-                        datetime.now(timezone.utc))
+                       consent_grant_id: str, ledger: ConsentLedger,
+                       registry: DatasetRegistry | None = None) -> DatasetAsset:
+    """Compatibility entry point; persistent review requires a DatasetRegistry."""
+    if registry is None:
+        registry = DatasetRegistry(Path(path).expanduser().resolve().parent / "myvoice-dataset.sqlite3", ledger)
+    return registry.register(path, asset_id=asset_id, subject_id=subject_id,
+                             duration_seconds=duration_seconds, sample_rate_hz=sample_rate_hz,
+                             consent_grant_id=consent_grant_id)
