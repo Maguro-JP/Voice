@@ -4,6 +4,7 @@ import pytest
 from myvoice.audio_quality import inspect_wav
 from myvoice.consent import ConsentError, ConsentScope, issue_grant, require_scope
 from myvoice.dataset import register_recording
+from myvoice.ledger import ConsentLedger
 from myvoice.prompts import PROMPT_BANK, coverage_summary, select_next_prompt
 
 def grant():
@@ -37,6 +38,26 @@ def test_dataset_registration_is_consent_gated_and_hashed(tmp_path):
     with pytest.raises(PermissionError):
         register_recording(audio, asset_id="a2", subject_id="other",
                            duration_seconds=2, sample_rate_hz=24000, grant=grant())
+
+def test_ledger_persists_grant_and_rejects_revoked_grant(tmp_path):
+    path = tmp_path / "consent.sqlite3"
+    ledger = ConsentLedger(path)
+    issued = grant()
+    ledger.issue(issued)
+    restored = ledger.require(issued.grant_id, ConsentScope.BASE_VOICE_TRAINING)
+    assert restored.subject_id == issued.subject_id
+    assert ledger.events(issued.grant_id)[0]["event_type"] == "issued"
+
+    ledger.revoke(issued.grant_id)
+    with pytest.raises(ConsentError, match="revoked"):
+        ledger.require(issued.grant_id, ConsentScope.BASE_VOICE_TRAINING)
+    with pytest.raises(ConsentError):
+        ledger.revoke(issued.grant_id)
+
+def test_ledger_rejects_unknown_grant(tmp_path):
+    ledger = ConsentLedger(tmp_path / "consent.sqlite3")
+    with pytest.raises(ConsentError):
+        ledger.require("not-a-real-grant", ConsentScope.BASE_VOICE_TRAINING)
 
 def test_wav_quality_metrics(tmp_path):
     audio = tmp_path / "tone.wav"
