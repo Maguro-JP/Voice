@@ -1,18 +1,38 @@
 # MyVoice — Foundation
 
 MyVoice builds and improves the owner's own voice profile. This foundation
-provides purpose-scoped consent gates, a persistent SQLite consent ledger,
-adaptive Japanese recording prompts, PCM WAV preflight analysis, and local
-dataset metadata registration.
+provides purpose-scoped consent, a persistent SQLite consent ledger, adaptive
+Japanese recording prompts, local WAV capture, WAV preflight analysis, and
+local dataset metadata registration.
 
-## Development
+## Development (Windows)
 
 Requires Python 3.11+. From this directory:
 
     py -m venv .venv
     .\.venv\Scripts\Activate.ps1
-    python -m pip install -e ".[dev]"
+    python -m pip install -e ".[dev,audio]"
     pytest
+
+Microphone support uses sounddevice/PortAudio. If device enumeration fails,
+check Windows microphone privacy permissions and the selected Windows input
+device. list_input_devices() returns input-capable devices; pass the chosen
+device index to RecordingController.start().
+
+## Recording API
+
+    from myvoice.capture import create_windows_recorder, list_input_devices
+
+    print(list_input_devices())
+    recorder = create_windows_recorder()
+    recorder.start("recordings/session-001.wav", sample_rate_hz=24000,
+                   channels=1, device=None)
+    result = recorder.stop()
+    print(result.duration_seconds, result.path)
+
+Recording starts only when start() is called and ends only when stop() is
+called. Existing output files are never overwritten. Captures are local PCM16
+WAV; no upload or background recording is performed.
 
 ## Consent and data boundaries
 
@@ -24,4 +44,4 @@ Requires Python 3.11+. From this directory:
   The current boolean attestation is a development stub. Production UI must
   not let an arbitrary user self-assert it.
 - The ledger stores consent metadata only, not audio or identity documents.
-- No production voice model, microphone GUI, or training pipeline exists yet.
+- No production voice model or training pipeline exists yet.
