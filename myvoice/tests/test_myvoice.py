@@ -51,6 +51,22 @@ def test_dataset_registration_starts_pending_and_requires_review(tmp_path):
     assert registry.review_events("a1")[0]["status"] == "approved"
 
 
+
+def test_dataset_review_state_persists_across_registry_instances(tmp_path):
+    audio = tmp_path / "sample.wav"; audio.write_bytes(b"persisted-audio")
+    ledger = ConsentLedger(tmp_path / "consent.sqlite3"); issued = ledger.issue(grant())
+    database = tmp_path / "dataset.sqlite3"
+    first = DatasetRegistry(database, ledger)
+    first.register(audio, asset_id="persisted", subject_id="local-user", duration_seconds=2,
+                   sample_rate_hz=24000, consent_grant_id=issued.grant_id)
+    first.review("persisted", approve=True, reviewer="owner", note="checked")
+    reopened = DatasetRegistry(database, ledger)
+    asset = reopened.get("persisted")
+    assert asset.review_status == ReviewStatus.APPROVED
+    assert asset.reviewer == "owner"
+    assert len(reopened.training_assets(subject_id="local-user")) == 1
+
+
 def test_dataset_rejected_assets_never_enter_training_set(tmp_path):
     audio = tmp_path / "sample.wav"; audio.write_bytes(b"local-only-audio")
     ledger = ConsentLedger(tmp_path / "consent.sqlite3"); issued = ledger.issue(grant())
