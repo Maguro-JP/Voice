@@ -138,6 +138,25 @@ def test_capture_writes_pcm16_wav_and_returns_duration(tmp_path):
     with wave.open(str(output), "rb") as wav:
         assert (wav.getframerate(), wav.getnchannels(), wav.getsampwidth(), wav.getnframes()) == (24000, 1, 2, 240)
 
+def test_capture_exposes_live_audio_level_snapshot(tmp_path):
+    recorder = RecordingController(lambda **kwargs: FakeInput(**kwargs))
+    recorder.start(tmp_path / "meter.wav", sample_rate_hz=24000, channels=1)
+    level = recorder.level
+    assert level.frames_received == 240
+    assert level.peak_normalized == pytest.approx(16 / 32768)
+    assert level.rms_normalized == pytest.approx(16 / 32768)
+    recorder.stop()
+
+
+def test_capture_cancel_discards_partial_recording(tmp_path):
+    output = tmp_path / "cancelled.wav"
+    recorder = RecordingController(lambda **kwargs: FakeInput(**kwargs))
+    recorder.start(output)
+    recorder.cancel()
+    assert recorder.state == RecordingState.IDLE
+    assert not output.exists()
+
+
 def test_capture_requires_stop_and_never_overwrites(tmp_path):
     recorder = RecordingController(lambda **kwargs: FakeInput(**kwargs)); output = tmp_path / "capture.wav"
     recorder.start(output)
