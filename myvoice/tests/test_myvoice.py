@@ -29,25 +29,37 @@ def test_adaptive_prompts_cover_bank():
     assert select_next_prompt(all_ids) is None
     assert sum(coverage_summary(all_ids).values()) == len(PROMPT_BANK)
 
-def test_dataset_registration_is_consent_gated_and_hashed(tmp_path):
+def test_dataset_registration_requires_persisted_consent_and_hashes_file(tmp_path):
     audio = tmp_path / "sample.wav"
     audio.write_bytes(b"local-only-audio")
+    ledger = ConsentLedger(tmp_path / "consent.sqlite3")
+    issued = ledger.issue(grant())
     asset = register_recording(audio, asset_id="a1", subject_id="local-user",
-                               duration_seconds=2, sample_rate_hz=24000, grant=grant())
+                               duration_seconds=2, sample_rate_hz=24000,
+                               consent_grant_id=issued.grant_id, ledger=ledger)
     assert len(asset.sha256) == 64
     with pytest.raises(PermissionError):
         register_recording(audio, asset_id="a2", subject_id="other",
-                           duration_seconds=2, sample_rate_hz=24000, grant=grant())
+                           duration_seconds=2, sample_rate_hz=24000,
+                           consent_grant_id=issued.grant_id, ledger=ledger)
+
+def test_revocation_blocks_dataset_registration_even_with_stale_grant(tmp_path):
+    audio = tmp_path / "sample.wav"
+    audio.write_bytes(b"local-only-audio")
+    ledger = ConsentLedger(tmp_path / "consent.sqlite3")
+    issued = ledger.issue(grant())
+    ledger.revoke(issued.grant_id)
+    with pytest.raises(ConsentError, match="revoked"):
+        register_recording(audio, asset_id="a1", subject_id="local-user",
+                           duration_seconds=2, sample_rate_hz=24000,
+                           consent_grant_id=issued.grant_id, ledger=ledger)
 
 def test_ledger_persists_grant_and_rejects_revoked_grant(tmp_path):
-    path = tmp_path / "consent.sqlite3"
-    ledger = ConsentLedger(path)
-    issued = grant()
-    ledger.issue(issued)
+    ledger = ConsentLedger(tmp_path / "consent.sqlite3")
+    issued = ledger.issue(grant())
     restored = ledger.require(issued.grant_id, ConsentScope.BASE_VOICE_TRAINING)
     assert restored.subject_id == issued.subject_id
     assert ledger.events(issued.grant_id)[0]["event_type"] == "issued"
-
     ledger.revoke(issued.grant_id)
     with pytest.raises(ConsentError, match="revoked"):
         ledger.require(issued.grant_id, ConsentScope.BASE_VOICE_TRAINING)
