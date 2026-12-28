@@ -65,7 +65,6 @@ def inspect_wav(path: str | Path, *, silence_threshold_dbfs: float = -45.0,
     duration = frame_count / rate
 
     frames_per_window = max(1, round(rate * window_ms / 1000))
-    samples_per_window = frames_per_window * channels
     threshold = 10 ** (silence_threshold_dbfs / 20)
     levels = []
     silent_frames = 0
