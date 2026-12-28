@@ -1,6 +1,8 @@
 """Explicit local microphone recording with a lazy sounddevice adapter."""
 from __future__ import annotations
 from dataclasses import dataclass
+from array import array
+import math
 from enum import StrEnum
 from pathlib import Path
 from threading import Lock, Thread
@@ -14,6 +16,14 @@ class InputDevice:
     name: str
     max_input_channels: int
     default_sample_rate: int
+
+@dataclass(frozen=True, slots=True)
+class AudioLevel:
+    peak_normalized: float
+    rms_normalized: float
+    clipping_ratio: float
+    frames_received: int
+
 
 @dataclass(frozen=True, slots=True)
 class RecordingResult:
@@ -51,11 +61,17 @@ class RecordingController:
         self._sample_rate = 0
         self._channels = 0
         self._frames = 0
+        self._level = AudioLevel(0.0, 0.0, 0.0, 0)
 
     @property
     def state(self) -> RecordingState:
         with self._lock:
             return self._state
+
+    @property
+    def level(self) -> AudioLevel:
+        with self._lock:
+            return self._level
 
     def start(self, path: str | Path, *, sample_rate_hz: int = 24000,
               channels: int = 1, device: int | None = None) -> None:
@@ -74,6 +90,7 @@ class RecordingController:
             output.parent.mkdir(parents=True, exist_ok=True)
             self._path, self._sample_rate, self._channels = output, sample_rate_hz, channels
             self._frames, self._error = 0, None
+            self._level = AudioLevel(0.0, 0.0, 0.0, 0)
             self._queue = queue.Queue(maxsize=256)
             self._state = RecordingState.RECORDING
         try:
@@ -90,6 +107,17 @@ class RecordingController:
     def _on_audio(self, pcm16: bytes) -> None:
         if not pcm16 or self._queue is None:
             return
+        if len(pcm16) % (2 * self._channels):
+            self._on_error(RecordingError("backend returned incomplete PCM frame"))
+            return
+        samples = array("h")
+        samples.frombytes(pcm16)
+        if samples:
+            peak = max(abs(value) for value in samples) / 32768.0
+            rms = math.sqrt(sum(value * value for value in samples) / len(samples)) / 32768.0
+            clipping = sum(abs(value) >= 32767 for value in samples) / len(samples)
+            with self._lock:
+                self._level = AudioLevel(peak, rms, clipping, self._level.frames_received + len(samples) // self._channels)
         try:
             self._queue.put_nowait(pcm16)
         except queue.Full:
@@ -132,6 +160,31 @@ class RecordingController:
         self._writer.join(timeout=10)
         if self._writer.is_alive():
             self._on_error(RecordingError("audio writer did not stop within 10 seconds"))
+
+    def cancel(self) -> None:
+        """Stop the active session and discard its partial WAV file."""
+        with self._lock:
+            if self._state is not RecordingState.RECORDING:
+                raise RecordingError("no active recording session")
+            self._state = RecordingState.STOPPING
+            stream, path = self._stream, self._path
+        stop_error = None
+        try:
+            if stream is not None:
+                stream.stop()
+        except BaseException as exc:
+            stop_error = exc
+        finally:
+            self._finish_writer()
+            writer_alive = self._writer is not None and self._writer.is_alive()
+            with self._lock:
+                self._state, self._stream, self._writer, self._queue = RecordingState.IDLE, None, None, None
+        if writer_alive:
+            raise RecordingError("cannot safely discard recording while audio writer is still active")
+        if path is not None:
+            path.unlink(missing_ok=True)
+        if stop_error is not None:
+            raise RecordingError(f"recording cancellation encountered an input error: {stop_error}") from stop_error
 
     def stop(self) -> RecordingResult:
         with self._lock:
