@@ -92,3 +92,22 @@ def test_wav_quality_metrics(tmp_path):
     report = inspect_wav(audio)
     assert report.duration_seconds == 1 and report.sample_rate_hz == 24000
     assert report.peak_normalized > 0.2 and "possible_clipping" not in report.warnings
+
+
+def test_wav_quality_reports_silence_ratio_and_longest_silence(tmp_path):
+    audio = tmp_path / "speech_with_pause.wav"
+    samples = ([0] * 24000) + ([12000] * 24000) + ([0] * 48000)
+    with wave.open(str(audio), "wb") as wav:
+        wav.setnchannels(1); wav.setsampwidth(2); wav.setframerate(24000)
+        wav.writeframes(b"".join(struct.pack("<h", x) for x in samples))
+    report = inspect_wav(audio)
+    assert report.silence_ratio == pytest.approx(0.75, abs=0.02)
+    assert report.longest_silence_seconds == pytest.approx(2.0, abs=0.02)
+    assert "more_than_half_recording_is_silence" in report.warnings
+    assert "long_silence_detected" in report.warnings
+    assert len(report.level_windows) == 150
+
+
+def test_wav_quality_rejects_invalid_silence_threshold(tmp_path):
+    with pytest.raises(ValueError, match="silence_threshold_dbfs"):
+        inspect_wav(tmp_path / "unused.wav", silence_threshold_dbfs=0)
