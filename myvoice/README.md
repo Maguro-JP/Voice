@@ -29,11 +29,11 @@ device index to RecordingController.start().
                    channels=1, device=None)
     print(recorder.level.peak_normalized, recorder.level.rms_normalized)
     result = recorder.stop()
-    print(result.duration_seconds, result.path
+    print(result.duration_seconds, result.path)
 
     # Or discard an incomplete recording:
     recorder.start("recordings/discard-me.wav")
-    recorder.cancel())
+    recorder.cancel()
 
 Recording starts only when start() is called and ends only when stop() is
 called. Existing output files are never overwritten. Captures are local PCM16
