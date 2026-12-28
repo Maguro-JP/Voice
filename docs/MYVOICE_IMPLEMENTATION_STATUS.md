@@ -14,6 +14,8 @@ Updated: 2026-12-28
 - [x] Recording silence analysis: configurable dBFS threshold, silence ratio, longest silence, 20 ms level windows
 - [x] Quality warnings for excessive silence and long pauses (heuristic; not VAD)
 - [x] Explicit-start/stop microphone capture controller and PCM16 WAV writer
+- [x] Live per-callback peak/RMS/clipping meter snapshot
+- [x] Explicit cancellation that discards the partial WAV safely
 - [x] Lazy sounddevice/PortAudio input adapter and input-device enumeration
 - [x] Persistent SQLite dataset registry with SHA-256 provenance
 - [x] Dataset review states: pending, approved, rejected
