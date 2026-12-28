@@ -116,7 +116,7 @@ class DatasetRegistry:
         now = datetime.now(timezone.utc)
         asset = DatasetAsset(asset_id, subject_id, str(file_path), _digest_file(file_path),
                              duration_seconds, sample_rate_hz, consent_grant_id, now)
-        with self._connect() as db:
+        with closing(self._connect()) as db, db:
             db.execute("""
                 INSERT INTO dataset_assets
                 (asset_id,subject_id,local_path,sha256,duration_seconds,sample_rate_hz,
@@ -128,14 +128,14 @@ class DatasetRegistry:
         return asset
 
     def get(self, asset_id: str) -> DatasetAsset:
-        with self._connect() as db:
+        with closing(self._connect()) as db, db:
             row = db.execute("SELECT * FROM dataset_assets WHERE asset_id=?", (asset_id,)).fetchone()
         if row is None:
             raise KeyError(f"unknown dataset asset: {asset_id}")
         return self._from_row(row)
 
     def list_assets(self, status: ReviewStatus | None = None) -> list[DatasetAsset]:
-        with self._connect() as db:
+        with closing(self._connect()) as db, db:
             if status is None:
                 rows = db.execute("SELECT * FROM dataset_assets ORDER BY registered_at, asset_id").fetchall()
             else:
@@ -148,7 +148,7 @@ class DatasetRegistry:
             raise ValueError("reviewer must not be empty")
         now = datetime.now(timezone.utc)
         status = ReviewStatus.APPROVED if approve else ReviewStatus.REJECTED
-        with self._connect() as db:
+        with closing(self._connect()) as db, db:
             row = db.execute("SELECT * FROM dataset_assets WHERE asset_id=?", (asset_id,)).fetchone()
             if row is None:
                 raise KeyError(f"unknown dataset asset: {asset_id}")
@@ -165,7 +165,7 @@ class DatasetRegistry:
         return self.get(asset_id)
 
     def review_events(self, asset_id: str) -> list[dict[str, str]]:
-        with self._connect() as db:
+        with closing(self._connect()) as db, db:
             rows = db.execute("""
                 SELECT status, reviewer, note, occurred_at FROM dataset_review_events
                 WHERE asset_id=? ORDER BY event_id
