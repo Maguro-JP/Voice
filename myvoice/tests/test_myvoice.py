@@ -84,7 +84,7 @@ def test_dataset_review_is_one_way_and_audited(tmp_path):
     registry = DatasetRegistry(tmp_path / "dataset.sqlite3", ledger)
     registry.register(audio, asset_id="a1", subject_id="local-user", duration_seconds=2,
                       sample_rate_hz=24000, consent_grant_id=issued.grant_id)
-    with pytest.raises(ValueError, match="only pending"):
+    with pytest.raises(ValueError, match="reviewer must not be empty"):
         registry.review("a1", approve=True, reviewer=" ")
     registry.review("a1", approve=False, reviewer="owner")
     with pytest.raises(ValueError, match="only pending"):
