@@ -39,6 +39,41 @@ Recording starts only when start() is called and ends only when stop() is
 called. Existing output files are never overwritten. Captures are local PCM16
 WAV; no upload or background recording is performed.
 
+## Dataset review and training selection
+
+    from myvoice.consent import ConsentScope, issue_grant
+    from myvoice.ledger import ConsentLedger
+    from myvoice.dataset import DatasetRegistry
+
+    ledger = ConsentLedger("data/consent.sqlite3")
+    grant = issue_grant(
+        subject_id="local-user",
+        scopes={ConsentScope.BASE_VOICE_TRAINING},
+        identity_verified=True,       # development stub; not identity proof
+        explicitly_approved=True,
+        policy_version="v1",
+    )
+    ledger.issue(grant)
+
+    registry = DatasetRegistry("data/dataset.sqlite3", ledger)
+    asset = registry.register(
+        "recordings/session-001.wav",
+        asset_id="session-001",
+        subject_id="local-user",
+        duration_seconds=12.4,
+        sample_rate_hz=24000,
+        consent_grant_id=grant.grant_id,
+    )
+    # New assets are pending and cannot be used for training.
+    registry.review(asset.asset_id, approve=True, reviewer="owner",
+                    note="speaker and recording checked")
+    approved_assets = registry.training_assets(subject_id="local-user")
+
+Training selection revalidates consent and the recording's SHA-256 immediately
+before returning the approved asset metadata. The actual model trainer must call
+this selector at each training job start; do not cache a previously approved
+asset list across consent changes.
+
 ## Consent and data boundaries
 
 - Consent grants and issue/revocation events are stored in a local SQLite database.
