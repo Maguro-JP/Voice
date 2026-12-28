@@ -4,7 +4,7 @@ import pytest
 from myvoice.audio_quality import inspect_wav
 from myvoice.capture import RecordingController, RecordingError, RecordingState
 from myvoice.consent import ConsentError, ConsentScope, issue_grant, require_scope
-from myvoice.dataset import register_recording
+from myvoice.dataset import DatasetRegistry, ReviewStatus, register_recording
 from myvoice.ledger import ConsentLedger
 from myvoice.prompts import PROMPT_BANK, coverage_summary, select_next_prompt
 
@@ -32,22 +32,74 @@ def test_adaptive_prompts_cover_bank():
     assert select_next_prompt(ids) is None
     assert sum(coverage_summary(ids).values()) == len(PROMPT_BANK)
 
-def test_dataset_registration_requires_persisted_consent_and_hashes_file(tmp_path):
+def test_dataset_registration_starts_pending_and_requires_review(tmp_path):
     audio = tmp_path / "sample.wav"; audio.write_bytes(b"local-only-audio")
     ledger = ConsentLedger(tmp_path / "consent.sqlite3"); issued = ledger.issue(grant())
+    registry = DatasetRegistry(tmp_path / "dataset.sqlite3", ledger)
     asset = register_recording(audio, asset_id="a1", subject_id="local-user", duration_seconds=2,
-                               sample_rate_hz=24000, consent_grant_id=issued.grant_id, ledger=ledger)
+                               sample_rate_hz=24000, consent_grant_id=issued.grant_id,
+                               ledger=ledger, registry=registry)
     assert len(asset.sha256) == 64
+    assert asset.review_status == ReviewStatus.PENDING
+    assert registry.training_assets(subject_id="local-user") == []
     with pytest.raises(PermissionError):
-        register_recording(audio, asset_id="a2", subject_id="other", duration_seconds=2,
-                           sample_rate_hz=24000, consent_grant_id=issued.grant_id, ledger=ledger)
+        registry.register(audio, asset_id="a2", subject_id="other", duration_seconds=2,
+                          sample_rate_hz=24000, consent_grant_id=issued.grant_id)
+    approved = registry.review("a1", approve=True, reviewer="owner", note="voice verified")
+    assert approved.review_status == ReviewStatus.APPROVED
+    assert len(registry.training_assets(subject_id="local-user")) == 1
+    assert registry.review_events("a1")[0]["status"] == "approved"
+
+
+def test_dataset_rejected_assets_never_enter_training_set(tmp_path):
+    audio = tmp_path / "sample.wav"; audio.write_bytes(b"local-only-audio")
+    ledger = ConsentLedger(tmp_path / "consent.sqlite3"); issued = ledger.issue(grant())
+    registry = DatasetRegistry(tmp_path / "dataset.sqlite3", ledger)
+    registry.register(audio, asset_id="a1", subject_id="local-user", duration_seconds=2,
+                      sample_rate_hz=24000, consent_grant_id=issued.grant_id)
+    rejected = registry.review("a1", approve=False, reviewer="owner", note="wrong speaker")
+    assert rejected.review_status == ReviewStatus.REJECTED
+    assert registry.training_assets(subject_id="local-user") == []
+
+
+def test_dataset_training_rechecks_revocation_and_audio_integrity(tmp_path):
+    audio = tmp_path / "sample.wav"; audio.write_bytes(b"original-audio")
+    ledger = ConsentLedger(tmp_path / "consent.sqlite3"); issued = ledger.issue(grant())
+    registry = DatasetRegistry(tmp_path / "dataset.sqlite3", ledger)
+    registry.register(audio, asset_id="a1", subject_id="local-user", duration_seconds=2,
+                      sample_rate_hz=24000, consent_grant_id=issued.grant_id)
+    registry.review("a1", approve=True, reviewer="owner")
+    audio.write_bytes(b"modified-audio")
+    with pytest.raises(ValueError, match="changed after registration"):
+        registry.training_assets(subject_id="local-user")
+    audio.write_bytes(b"original-audio")
+    ledger.revoke(issued.grant_id)
+    with pytest.raises(ConsentError, match="revoked"):
+        registry.training_assets(subject_id="local-user")
+
+
+def test_dataset_review_is_one_way_and_audited(tmp_path):
+    audio = tmp_path / "sample.wav"; audio.write_bytes(b"audio")
+    ledger = ConsentLedger(tmp_path / "consent.sqlite3"); issued = ledger.issue(grant())
+    registry = DatasetRegistry(tmp_path / "dataset.sqlite3", ledger)
+    registry.register(audio, asset_id="a1", subject_id="local-user", duration_seconds=2,
+                      sample_rate_hz=24000, consent_grant_id=issued.grant_id)
+    with pytest.raises(ValueError, match="only pending"):
+        registry.review("a1", approve=True, reviewer=" ")
+    registry.review("a1", approve=False, reviewer="owner")
+    with pytest.raises(ValueError, match="only pending"):
+        registry.review("a1", approve=True, reviewer="owner")
+    assert registry.list_assets(ReviewStatus.REJECTED)[0].asset_id == "a1"
+
 
 def test_revocation_blocks_dataset_registration(tmp_path):
     audio = tmp_path / "sample.wav"; audio.write_bytes(b"local-only-audio")
     ledger = ConsentLedger(tmp_path / "consent.sqlite3"); issued = ledger.issue(grant()); ledger.revoke(issued.grant_id)
+    registry = DatasetRegistry(tmp_path / "dataset.sqlite3", ledger)
     with pytest.raises(ConsentError, match="revoked"):
-        register_recording(audio, asset_id="a1", subject_id="local-user", duration_seconds=2,
-                           sample_rate_hz=24000, consent_grant_id=issued.grant_id, ledger=ledger)
+        registry.register(audio, asset_id="a1", subject_id="local-user", duration_seconds=2,
+                          sample_rate_hz=24000, consent_grant_id=issued.grant_id)
+
 
 def test_ledger_persists_grant_and_rejects_revoked_grant(tmp_path):
     ledger = ConsentLedger(tmp_path / "consent.sqlite3"); issued = ledger.issue(grant())
