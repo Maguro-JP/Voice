@@ -11,6 +11,8 @@ Updated: 2026-12-28
 - [x] Runtime lookup that rejects missing or revoked consent grants
 - [x] Adaptive Japanese recording-prompt selector and coverage summary
 - [x] PCM WAV preflight metrics: duration, peak, RMS, clipping, sample rate
+- [x] Recording silence analysis: configurable dBFS threshold, silence ratio, longest silence, 20 ms level windows
+- [x] Quality warnings for excessive silence and long pauses (heuristic; not VAD)
 - [x] Explicit-start/stop microphone capture controller and PCM16 WAV writer
 - [x] Lazy sounddevice/PortAudio input adapter and input-device enumeration
 - [x] Local dataset metadata registration with SHA-256 and live consent lookup
@@ -31,11 +33,12 @@ Updated: 2026-12-28
 
 ## Next order
 
-1. Recording session UX: input-level meter, countdown, cancel and recovery.
-2. Dataset provenance, review states, and consent re-check at training time.
-3. Model-engine adapter and reproducible baseline TTS experiment.
-4. Trusted identity proofing integration before exposing training.
-5. Desktop UI after core contracts stabilize.
+1. Persist dataset provenance and review states; allow training only from approved assets with a fresh consent check.
+2. Recording session UX: live input-level meter, countdown, cancel and recovery.
+3. VAD, diarization, transcription and forced alignment with explicit human review.
+4. Model-engine adapter and reproducible baseline TTS experiment.
+5. Trusted identity proofing integration before exposing training.
+6. Desktop UI after core contracts stabilize.
 
 ## Safety invariants
 
