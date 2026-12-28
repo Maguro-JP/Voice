@@ -105,7 +105,7 @@ def test_wav_quality_reports_silence_ratio_and_longest_silence(tmp_path):
     assert report.longest_silence_seconds == pytest.approx(2.0, abs=0.02)
     assert "more_than_half_recording_is_silence" in report.warnings
     assert "long_silence_detected" in report.warnings
-    assert len(report.level_windows) == 150
+    assert len(report.level_windows) == 200
 
 
 def test_wav_quality_rejects_invalid_silence_threshold(tmp_path):
