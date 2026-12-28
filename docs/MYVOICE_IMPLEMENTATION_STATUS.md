@@ -7,15 +7,18 @@ Updated: 2026-12-28
 - [x] Python package skeleton
 - [x] Purpose-scoped consent types and explicit approval gate
 - [x] Identity-verification attestation boundary (stub only)
+- [x] Persistent local SQLite consent ledger with issue/revoke event history
+- [x] Runtime lookup that rejects missing or revoked consent grants
 - [x] Adaptive Japanese recording-prompt selector and coverage summary
 - [x] PCM WAV preflight metrics: duration, peak, RMS, clipping, sample rate
 - [x] Local dataset metadata registration with SHA-256 and subject matching
-- [x] Unit tests for consent, prompt selection, dataset registration, WAV analysis
+- [x] Unit tests authored for consent, ledger, prompt selection, dataset registration, WAV analysis
 
 ## Not implemented / not verified
 
+- [ ] Test suite execution in a Python 3.11+ environment
 - [ ] Real identity verification and liveness detection
-- [ ] Persistent consent ledger, UI, revocation workflow
+- [ ] Consent UI and user-facing revocation workflow
 - [ ] Microphone recording UI and device selection
 - [ ] VAD, diarization, transcription, forced alignment, denoising
 - [ ] Production-grade phoneme and prosody coverage analysis
@@ -26,17 +29,17 @@ Updated: 2026-12-28
 
 ## Next order
 
-1. Persistent local consent ledger and revocation enforcement.
-2. Recording service with device selection and explicit start/stop.
-3. Dataset review states and provenance metadata.
-4. Model-engine adapter and reproducible baseline TTS experiment.
-5. Real identity proofing integration before exposing training.
-6. Desktop UI after core contracts stabilize.
+1. Recording service with explicit start/stop and device selection.
+2. Dataset provenance, review states, and consent re-check at training time.
+3. Model-engine adapter and reproducible baseline TTS experiment.
+4. Trusted identity proofing integration before exposing training.
+5. Desktop UI after core contracts stabilize.
 
 ## Safety invariants
 
 - No training registration without an active matching consent grant.
 - Consent scopes are never inherited across purposes.
+- Revoked grants are rejected by the persistent ledger.
 - Identity verification is not implemented by this package.
 - Audio stays local; registration hashes but does not upload it.
 - Unreviewed third-party speech must not enter a training set.
