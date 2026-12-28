@@ -3,7 +3,7 @@
 MyVoice builds and improves the owner's own voice profile. This foundation
 provides purpose-scoped consent, a persistent SQLite consent ledger, adaptive
 Japanese recording prompts, local WAV capture, WAV preflight analysis, and
-local dataset metadata registration.
+local dataset registration, review workflow, and training eligibility checks.
 
 ## Development (Windows)
 
@@ -40,6 +40,10 @@ WAV; no upload or background recording is performed.
 - A grant must be checked against the ledger at the time it is used; an in-memory
   grant object alone is not proof that consent remains active.
 - No audio is uploaded; dataset registration stores a local path and SHA-256 only.
+- New recordings enter the `pending` review state. Only explicitly approved assets can be selected for training.
+- Approval/rejection decisions are timestamped and recorded with reviewer label and note; this is an audit trail, not reviewer authentication.
+- Training selection rechecks the live consent ledger and verifies the file still matches its registration SHA-256.
+- Rejected or pending assets are never returned to the training selector.
 - Identity verification is an integration boundary, not implemented here.
   The current boolean attestation is a development stub. Production UI must
   not let an arbitrary user self-assert it.
