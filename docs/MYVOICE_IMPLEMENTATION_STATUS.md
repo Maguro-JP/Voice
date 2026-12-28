@@ -15,7 +15,11 @@ Updated: 2026-12-28
 - [x] Quality warnings for excessive silence and long pauses (heuristic; not VAD)
 - [x] Explicit-start/stop microphone capture controller and PCM16 WAV writer
 - [x] Lazy sounddevice/PortAudio input adapter and input-device enumeration
-- [x] Local dataset metadata registration with SHA-256 and live consent lookup
+- [x] Persistent SQLite dataset registry with SHA-256 provenance
+- [x] Dataset review states: pending, approved, rejected
+- [x] Review decision audit events with reviewer label, note, and timestamp
+- [x] Training selector excludes pending/rejected assets and rechecks live consent
+- [x] Training selector detects missing or modified audio files
 - [x] Unit tests authored for consent, ledger, capture lifecycle, prompts, dataset registration, WAV analysis
 
 ## Not implemented / not verified
@@ -33,12 +37,11 @@ Updated: 2026-12-28
 
 ## Next order
 
-1. Persist dataset provenance and review states; allow training only from approved assets with a fresh consent check.
-2. Recording session UX: live input-level meter, countdown, cancel and recovery.
-3. VAD, diarization, transcription and forced alignment with explicit human review.
-4. Model-engine adapter and reproducible baseline TTS experiment.
-5. Trusted identity proofing integration before exposing training.
-6. Desktop UI after core contracts stabilize.
+1. Recording session UX: live input-level meter, countdown, cancel and recovery.
+2. VAD, diarization, transcription and forced alignment with explicit human review.
+3. Model-engine adapter and reproducible baseline TTS experiment.
+4. Trusted identity proofing integration before exposing training.
+5. Desktop UI after core contracts stabilize.
 
 ## Safety invariants
 
