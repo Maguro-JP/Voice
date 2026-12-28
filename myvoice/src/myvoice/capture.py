@@ -119,11 +119,19 @@ class RecordingController:
             self._on_error(exc)
 
     def _finish_writer(self) -> None:
-        if self._queue is not None and self._writer is not None and self._writer.is_alive():
-            self._queue.put(None)
-            self._writer.join(timeout=10)
-            if self._writer.is_alive():
-                self._on_error(RecordingError("audio writer did not stop within 10 seconds"))
+        if self._queue is None or self._writer is None:
+            return
+        # Do not block forever trying to enqueue the sentinel if the writer
+        # has already failed and the bounded queue is full.
+        while self._writer.is_alive():
+            try:
+                self._queue.put(None, timeout=0.1)
+                break
+            except queue.Full:
+                continue
+        self._writer.join(timeout=10)
+        if self._writer.is_alive():
+            self._on_error(RecordingError("audio writer did not stop within 10 seconds"))
 
     def stop(self) -> RecordingResult:
         with self._lock:
