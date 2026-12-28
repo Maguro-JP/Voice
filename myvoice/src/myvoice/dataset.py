@@ -154,10 +154,12 @@ class DatasetRegistry:
                 raise KeyError(f"unknown dataset asset: {asset_id}")
             if row["review_status"] != ReviewStatus.PENDING.value:
                 raise ValueError("only pending assets can be reviewed")
-            db.execute("""
+            cursor = db.execute("""
                 UPDATE dataset_assets SET review_status=?, reviewed_at=?, reviewer=?, review_note=?
                 WHERE asset_id=? AND review_status='pending'
             """, (status.value, now.isoformat(), reviewer.strip(), note, asset_id))
+            if cursor.rowcount != 1:
+                raise ValueError("asset review state changed concurrently")
             db.execute("""
                 INSERT INTO dataset_review_events(asset_id,status,reviewer,note,occurred_at)
                 VALUES(?,?,?,?,?)
