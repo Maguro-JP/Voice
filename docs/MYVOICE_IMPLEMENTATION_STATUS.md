@@ -22,7 +22,7 @@ Updated: 2026-12-28
 - [x] Review decision audit events with reviewer label, note, and timestamp
 - [x] Training selector excludes pending/rejected assets and rechecks live consent
 - [x] Training selector detects missing or modified audio files
-- [x] Unit tests authored for consent, ledger, capture lifecycle, prompts, dataset registration, WAV analysis
+- [x] Unit tests authored for consent, ledger, capture lifecycle, meter/cancel, prompts, dataset review/persistence/training gates, WAV analysis
 
 ## Not implemented / not verified
 
@@ -39,7 +39,7 @@ Updated: 2026-12-28
 
 ## Next order
 
-1. Recording session UX: live input-level meter, countdown, cancel and recovery.
+1. Recording session UX: countdown, keyboard/UI controls, error recovery and visual feedback.
 2. VAD, diarization, transcription and forced alignment with explicit human review.
 3. Model-engine adapter and reproducible baseline TTS experiment.
 4. Trusted identity proofing integration before exposing training.
