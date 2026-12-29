@@ -12,6 +12,15 @@ def grant():
     return issue_grant(subject_id="local-user", scopes={ConsentScope.BASE_VOICE_TRAINING},
                        identity_verified=True, explicitly_approved=True, policy_version="v1")
 
+def write_test_wav(path, *, seconds=2, sample_rate=24000, channels=1):
+    frames = int(seconds * sample_rate)
+    payload = struct.pack("<h", 1200) * frames * channels
+    with wave.open(str(path), "wb") as wav:
+        wav.setnchannels(channels)
+        wav.setsampwidth(2)
+        wav.setframerate(sample_rate)
+        wav.writeframes(payload)
+
 class FakeInput:
     def __init__(self, **kwargs): self.stopped = False
     def start(self, on_audio, on_error): self.on_audio = on_audio; self.on_error = on_error; on_audio(b"\x10\x00" * 240)
@@ -33,7 +42,7 @@ def test_adaptive_prompts_cover_bank():
     assert sum(coverage_summary(ids).values()) == len(PROMPT_BANK)
 
 def test_dataset_registration_starts_pending_and_requires_review(tmp_path):
-    audio = tmp_path / "sample.wav"; audio.write_bytes(b"local-only-audio")
+    audio = tmp_path / "sample.wav"; write_test_wav(audio)
     ledger = ConsentLedger(tmp_path / "consent.sqlite3"); issued = ledger.issue(grant())
     registry = DatasetRegistry(tmp_path / "dataset.sqlite3", ledger)
     asset = register_recording(audio, asset_id="a1", subject_id="local-user", duration_seconds=2,
@@ -52,8 +61,30 @@ def test_dataset_registration_starts_pending_and_requires_review(tmp_path):
 
 
 
+
+def test_dataset_registration_rejects_non_wav_and_metadata_mismatch(tmp_path):
+    ledger = ConsentLedger(tmp_path / "consent.sqlite3")
+    issued = ledger.issue(grant())
+    registry = DatasetRegistry(tmp_path / "dataset.sqlite3", ledger)
+    invalid = tmp_path / "not-a-wav.wav"
+    invalid.write_bytes(b"not a wav file")
+    with pytest.raises(ValueError, match="valid uncompressed PCM WAV"):
+        registry.register(invalid, asset_id="invalid", subject_id="local-user",
+                          duration_seconds=2, sample_rate_hz=24000,
+                          consent_grant_id=issued.grant_id)
+    valid = tmp_path / "valid.wav"
+    write_test_wav(valid, seconds=1)
+    with pytest.raises(ValueError, match="duration does not match"):
+        registry.register(valid, asset_id="mismatch", subject_id="local-user",
+                          duration_seconds=2, sample_rate_hz=24000,
+                          consent_grant_id=issued.grant_id)
+    with pytest.raises(ValueError, match="sample rate does not match"):
+        registry.register(valid, asset_id="rate-mismatch", subject_id="local-user",
+                          duration_seconds=1, sample_rate_hz=48000,
+                          consent_grant_id=issued.grant_id)
+
 def test_dataset_review_state_persists_across_registry_instances(tmp_path):
-    audio = tmp_path / "sample.wav"; audio.write_bytes(b"persisted-audio")
+    audio = tmp_path / "sample.wav"; write_test_wav(audio)
     ledger = ConsentLedger(tmp_path / "consent.sqlite3"); issued = ledger.issue(grant())
     database = tmp_path / "dataset.sqlite3"
     first = DatasetRegistry(database, ledger)
@@ -79,23 +110,23 @@ def test_dataset_rejected_assets_never_enter_training_set(tmp_path):
 
 
 def test_dataset_training_rechecks_revocation_and_audio_integrity(tmp_path):
-    audio = tmp_path / "sample.wav"; audio.write_bytes(b"original-audio")
+    audio = tmp_path / "sample.wav"; write_test_wav(audio)
     ledger = ConsentLedger(tmp_path / "consent.sqlite3"); issued = ledger.issue(grant())
     registry = DatasetRegistry(tmp_path / "dataset.sqlite3", ledger)
     registry.register(audio, asset_id="a1", subject_id="local-user", duration_seconds=2,
                       sample_rate_hz=24000, consent_grant_id=issued.grant_id)
     registry.review("a1", approve=True, reviewer="owner")
-    audio.write_bytes(b"modified-audio")
+    write_test_wav(audio, seconds=1)
     with pytest.raises(ValueError, match="changed after registration"):
         registry.training_assets(subject_id="local-user")
-    audio.write_bytes(b"original-audio")
+    write_test_wav(audio)
     ledger.revoke(issued.grant_id)
     with pytest.raises(ConsentError, match="revoked"):
         registry.training_assets(subject_id="local-user")
 
 
 def test_dataset_review_is_one_way_and_audited(tmp_path):
-    audio = tmp_path / "sample.wav"; audio.write_bytes(b"audio")
+    audio = tmp_path / "sample.wav"; write_test_wav(audio)
     ledger = ConsentLedger(tmp_path / "consent.sqlite3"); issued = ledger.issue(grant())
     registry = DatasetRegistry(tmp_path / "dataset.sqlite3", ledger)
     registry.register(audio, asset_id="a1", subject_id="local-user", duration_seconds=2,
