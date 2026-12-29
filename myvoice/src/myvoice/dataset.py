@@ -1,7 +1,9 @@
 """Persistent, consent-gated local dataset registry and review workflow."""
 from __future__ import annotations
 
+import math
 import sqlite3
+import wave
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -9,6 +11,7 @@ from enum import StrEnum
 from hashlib import sha256
 from pathlib import Path
 
+from .audio_quality import inspect_wav
 from .consent import ConsentScope
 from .ledger import ConsentLedger
 
@@ -108,14 +111,28 @@ class DatasetRegistry:
             raise PermissionError("consent subject does not match recording subject")
         if not asset_id.strip():
             raise ValueError("asset_id must not be empty")
-        if duration_seconds <= 0 or sample_rate_hz < 16000:
+        if not math.isfinite(duration_seconds) or duration_seconds <= 0 or sample_rate_hz < 16000:
             raise ValueError("recording duration must be positive and sample rate at least 16000 Hz")
         file_path = Path(path).expanduser().resolve(strict=True)
         if not file_path.is_file():
             raise ValueError("recording path must be a file")
+        try:
+            quality = inspect_wav(file_path)
+        except (OSError, EOFError, wave.Error, ValueError) as exc:
+            raise ValueError(f"recording must be a valid uncompressed PCM WAV: {exc}") from exc
+        if quality.channels not in (1, 2):
+            raise ValueError("recording must be mono or stereo")
+        if quality.sample_width_bytes not in (1, 2, 3, 4):
+            raise ValueError("recording must use 8-, 16-, 24-, or 32-bit PCM")
+        if quality.duration_seconds <= 0 or quality.sample_rate_hz < 16000:
+            raise ValueError("WAV duration must be positive and sample rate at least 16000 Hz")
+        if quality.sample_rate_hz != sample_rate_hz:
+            raise ValueError("supplied sample rate does not match WAV metadata")
+        if not math.isclose(quality.duration_seconds, duration_seconds, rel_tol=0.0, abs_tol=0.05):
+            raise ValueError("supplied duration does not match WAV metadata")
         now = datetime.now(timezone.utc)
         asset = DatasetAsset(asset_id, subject_id, str(file_path), _digest_file(file_path),
-                             duration_seconds, sample_rate_hz, consent_grant_id, now)
+                             quality.duration_seconds, quality.sample_rate_hz, consent_grant_id, now)
         with closing(self._connect()) as db, db:
             db.execute("""
                 INSERT INTO dataset_assets
