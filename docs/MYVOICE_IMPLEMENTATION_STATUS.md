@@ -1,6 +1,6 @@
 # MyVoice Implementation Status
 
-Updated: 2026-12-28
+Updated: 2026-12-29
 
 ## Implemented in this foundation branch
 
@@ -22,7 +22,8 @@ Updated: 2026-12-28
 - [x] Review decision audit events with reviewer label, note, and timestamp
 - [x] Training selector excludes pending/rejected assets and rechecks live consent
 - [x] Training selector detects missing or modified audio files
-- [x] Unit tests authored for consent, ledger, capture lifecycle, meter/cancel, prompts, dataset review/persistence/training gates, WAV analysis
+- [x] Dataset intake parses actual PCM WAV data and validates channel count, sample width, sample rate, and duration against supplied metadata
+- [x] Unit tests authored for consent, ledger, capture lifecycle, meter/cancel, prompts, dataset review/persistence/training gates, invalid WAV and metadata mismatch rejection, WAV analysis
 
 ## Not implemented / not verified
 
