@@ -69,6 +69,8 @@ WAV; no upload or background recording is performed.
                     note="speaker and recording checked")
     approved_assets = registry.training_assets(subject_id="local-user")
 
+Registration parses the actual PCM WAV and checks its channel count, sample width,
+sample rate, and duration against the supplied metadata (duration tolerance: 50 ms).
 Training selection revalidates consent and the recording's SHA-256 immediately
 before returning the approved asset metadata. The actual model trainer must call
 this selector at each training job start; do not cache a previously approved
