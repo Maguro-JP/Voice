@@ -13,8 +13,14 @@ dependencies = []
 dev = ["pytest>=8.0"]
 audio = ["sounddevice>=0.5.1"]
 
+[project.scripts]
+myvoice = "myvoice.cli:main"
+
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+myvoice = ["data/*.tsv"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

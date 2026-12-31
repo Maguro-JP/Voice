@@ -1,11 +1,18 @@
 """Adaptive Japanese recording prompt selection."""
 from dataclasses import dataclass
+from importlib.resources import files
 
 @dataclass(frozen=True, slots=True)
 class RecordingPrompt:
     prompt_id: str
     category: str
     text: str
+
+def _load_corpus() -> tuple[RecordingPrompt, ...]:
+    """Phoneme-balanced sentences of the public-domain ITA corpus."""
+    text = files("myvoice").joinpath("data/ita_corpus.tsv").read_text(encoding="utf-8")
+    rows = (line.split("\t") for line in text.splitlines() if line and not line.startswith("#"))
+    return tuple(RecordingPrompt(prompt_id, category, sentence) for prompt_id, category, sentence in rows)
 
 PROMPT_BANK = (
     RecordingPrompt("vowels-01", "vowels", "あおい空を見上げて、ゆっくり息を吸いました。"),
@@ -17,7 +24,7 @@ PROMPT_BANK = (
     RecordingPrompt("emotion-01", "emotion", "やった！ ついに完成しました。"),
     RecordingPrompt("emotion-02", "emotion", "それは残念でしたね。無理をしないでください。"),
     RecordingPrompt("pace-01", "pace", "落ち着いて、ひとつずつ、はっきり話します。"),
-)
+) + _load_corpus()
 
 def select_next_prompt(completed_prompt_ids: set[str] | frozenset[str],
                        category_counts: dict[str, int] | None = None) -> RecordingPrompt | None:

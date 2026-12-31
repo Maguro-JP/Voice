@@ -36,6 +36,15 @@ class DatasetAsset:
     reviewed_at: datetime | None = None
     reviewer: str | None = None
     review_note: str | None = None
+    transcript: str | None = None
+
+
+def normalize_transcript(text: str) -> str:
+    """Return a single-line transcript; an empty one cannot be used for training."""
+    normalized = " ".join(text.split())
+    if not normalized:
+        raise ValueError("transcript must not be empty")
+    return normalized
 
 
 def _digest_file(path: Path) -> str:
@@ -44,6 +53,15 @@ def _digest_file(path: Path) -> str:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def verify_asset_audio(asset: DatasetAsset) -> None:
+    """Raise unless the recording is still the file that was registered."""
+    path = Path(asset.local_path)
+    if not path.is_file():
+        raise FileNotFoundError(f"dataset audio is missing: {asset.asset_id}")
+    if _digest_file(path) != asset.sha256:
+        raise ValueError(f"dataset audio changed after registration: {asset.asset_id}")
 
 
 class DatasetRegistry:
@@ -89,6 +107,10 @@ class DatasetRegistry:
                     FOREIGN KEY(asset_id) REFERENCES dataset_assets(asset_id)
                 )
             """)
+            # Databases created before transcripts existed gain the column in place.
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(dataset_assets)")}
+            if "transcript" not in columns:
+                db.execute("ALTER TABLE dataset_assets ADD COLUMN transcript TEXT")
 
     @staticmethod
     def _from_row(row: sqlite3.Row) -> DatasetAsset:
@@ -101,11 +123,14 @@ class DatasetRegistry:
             review_status=ReviewStatus(row["review_status"]),
             reviewed_at=datetime.fromisoformat(row["reviewed_at"]) if row["reviewed_at"] else None,
             reviewer=row["reviewer"], review_note=row["review_note"],
+            transcript=row["transcript"],
         )
 
     def register(self, path: str | Path, *, asset_id: str, subject_id: str,
                  duration_seconds: float, sample_rate_hz: int,
-                 consent_grant_id: str) -> DatasetAsset:
+                 consent_grant_id: str, transcript: str | None = None) -> DatasetAsset:
+        if transcript is not None:
+            transcript = normalize_transcript(transcript)
         grant = self.ledger.require(consent_grant_id, ConsentScope.BASE_VOICE_TRAINING)
         if grant.subject_id != subject_id:
             raise PermissionError("consent subject does not match recording subject")
@@ -132,16 +157,18 @@ class DatasetRegistry:
             raise ValueError("supplied duration does not match WAV metadata")
         now = datetime.now(timezone.utc)
         asset = DatasetAsset(asset_id, subject_id, str(file_path), _digest_file(file_path),
-                             quality.duration_seconds, quality.sample_rate_hz, consent_grant_id, now)
+                             quality.duration_seconds, quality.sample_rate_hz, consent_grant_id, now,
+                             transcript=transcript)
         with closing(self._connect()) as db, db:
             db.execute("""
                 INSERT INTO dataset_assets
                 (asset_id,subject_id,local_path,sha256,duration_seconds,sample_rate_hz,
-                 consent_grant_id,registered_at,review_status)
-                VALUES (?,?,?,?,?,?,?,?,?)
+                 consent_grant_id,registered_at,review_status,transcript)
+                VALUES (?,?,?,?,?,?,?,?,?,?)
             """, (asset.asset_id, asset.subject_id, asset.local_path, asset.sha256,
                   asset.duration_seconds, asset.sample_rate_hz, asset.consent_grant_id,
-                  asset.registered_at.isoformat(), asset.review_status.value))
+                  asset.registered_at.isoformat(), asset.review_status.value,
+                  asset.transcript))
         return asset
 
     def get(self, asset_id: str) -> DatasetAsset:
@@ -159,6 +186,24 @@ class DatasetRegistry:
                 rows = db.execute("SELECT * FROM dataset_assets WHERE review_status=? ORDER BY registered_at, asset_id",
                                   (status.value,)).fetchall()
         return [self._from_row(row) for row in rows]
+
+    def set_transcript(self, asset_id: str, transcript: str) -> DatasetAsset:
+        """Set or correct what is spoken in a recording.
+
+        An approval covers the audio together with its transcript, so changing the
+        transcript returns the asset to ``pending`` and it must be reviewed again.
+        Past decisions stay in the review events.
+        """
+        transcript = normalize_transcript(transcript)
+        if self.get(asset_id).transcript == transcript:
+            return self.get(asset_id)
+        with closing(self._connect()) as db, db:
+            db.execute("""
+                UPDATE dataset_assets SET transcript=?, review_status='pending',
+                    reviewed_at=NULL, reviewer=NULL, review_note=NULL
+                WHERE asset_id=?
+            """, (transcript, asset_id))
+        return self.get(asset_id)
 
     def review(self, asset_id: str, *, approve: bool, reviewer: str, note: str = "") -> DatasetAsset:
         if not reviewer.strip():
@@ -200,11 +245,7 @@ class DatasetRegistry:
             grant = self.ledger.require(asset.consent_grant_id, ConsentScope.BASE_VOICE_TRAINING)
             if grant.subject_id != subject_id:
                 raise PermissionError("consent subject does not match dataset subject")
-            path = Path(asset.local_path)
-            if not path.is_file():
-                raise FileNotFoundError(f"dataset audio is missing: {asset.asset_id}")
-            if _digest_file(path) != asset.sha256:
-                raise ValueError(f"dataset audio changed after registration: {asset.asset_id}")
+            verify_asset_audio(asset)
             eligible.append(asset)
         return eligible
 

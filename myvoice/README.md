@@ -5,6 +5,9 @@ provides purpose-scoped consent, a persistent SQLite consent ledger, adaptive
 Japanese recording prompts, local WAV capture, WAV preflight analysis, and
 local dataset registration, review workflow, and training eligibility checks.
 
+The `myvoice` command covers the whole path from consent to a trained voice; see
+[docs/TRAINING.md](../docs/TRAINING.md). The sections below describe the Python API.
+
 ## Development (Windows)
 
 Requires Python 3.11+. From this directory:
@@ -90,4 +93,4 @@ asset list across consent changes.
   The current boolean attestation is a development stub. Production UI must
   not let an arbitrary user self-assert it.
 - The ledger stores consent metadata only, not audio or identity documents.
-- No production voice model or training pipeline exists yet.
+- Training drives an external engine; it has not been verified on a real voice yet.

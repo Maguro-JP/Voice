@@ -1,6 +1,6 @@
 # MyVoice Implementation Status
 
-Updated: 2026-12-29
+Updated: 2027-01-01 (JST)
 
 ## Implemented in this foundation branch
 
@@ -24,8 +24,22 @@ Updated: 2026-12-29
 - [x] Training selector detects missing or modified audio files
 - [x] Dataset intake parses actual PCM WAV data and validates channel count, sample width, sample rate, and duration against supplied metadata
 - [x] Unit tests authored for consent, ledger, capture lifecycle, meter/cancel, prompts, dataset review/persistence/training gates, invalid WAV and metadata mismatch rejection, WAV analysis
+- [x] Transcript per recording; corrections return the recording to review
+- [x] Bundled ITA corpus prompts (public domain, 424 sentences)
+- [x] Training pipeline: dataset snapshot, held-out sentences, engine adapter (Irodori-TTS v5 Small, LoRA), run registry
+- [x] Consent recheck before, during and after training, and before every synthesis
+- [x] Model versions: candidate, promoted, retired; rollback by promoting an earlier model
+- [x] Blind listening comparison as the promotion gate
+- [x] `myvoice` command line from consent to speech
+- [x] Test suite executed on Linux with Python 3.13; training tests use stand-in engine scripts, and the adapter's options are checked against the source of the pinned engine revision
 
 ## Not implemented / not verified
+
+- [ ] Training and synthesis with the real engine (dependencies, GPU memory use, duration, quality)
+- [ ] Training defaults (steps, learning rate, minimum recording length) on a real voice
+- [ ] Resuming an interrupted training run
+- [ ] Objective evaluation: speaker similarity, ASR error rate
+- [ ] Deletion workflow for recordings and derived models after revocation
 
 - [ ] Test suite execution in a Python 3.11+ Windows environment
 - [ ] Physical microphone and device compatibility testing on Windows
@@ -33,8 +47,6 @@ Updated: 2026-12-29
 - [ ] Consent UI and user-facing revocation workflow
 - [ ] VAD, diarization, transcription, forced alignment, denoising
 - [ ] Production-grade phoneme and prosody coverage analysis
-- [ ] Voice model training / fine-tuning
-- [ ] Model evaluation, versioning, promotion, rollback
 - [ ] Conversation-source ingestion and continuous learning
 - [ ] Windows desktop GUI and global typing integration
 
@@ -42,7 +54,7 @@ Updated: 2026-12-29
 
 1. Recording session UX: countdown, keyboard/UI controls, error recovery and visual feedback.
 2. VAD, diarization, transcription and forced alignment with explicit human review.
-3. Model-engine adapter and reproducible baseline TTS experiment.
+3. Baseline training experiment with the real engine and the owner's recordings.
 4. Trusted identity proofing integration before exposing training.
 5. Desktop UI after core contracts stabilize.
 

@@ -18,8 +18,12 @@
 - Replaceable ASR/TTS/singing engines
 - No third-party voice training without appropriate consent
 
+## Getting started
+
+声の収録・学習・聞き比べ・発声を行うコマンド `myvoice` を利用できます。手順は [docs/TRAINING.md](docs/TRAINING.md)、実装と検証の状況は [docs/MYVOICE_IMPLEMENTATION_STATUS.md](docs/MYVOICE_IMPLEMENTATION_STATUS.md) を参照してください。
+
 ## Design
 
 製品ビジョン、機能要件、アーキテクチャ、データモデル、セキュリティ、評価基準、開発ロードマップは [docs/PRODUCT_DESIGN.md](docs/PRODUCT_DESIGN.md) を参照。
 
-> このリポジトリは初期設計段階です。設計書に記載された機能は、実装・検証されるまで実装済みとはみなしません。
+> AIVoice とデスクトップ画面は設計段階です。MyVoice の学習機能は、実際の声での検証がまだ済んでいません。設計書に記載された機能は、実装・検証されるまで実装済みとはみなしません。

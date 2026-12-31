@@ -1,0 +1,149 @@
+"""Training workflow: snapshot, train, compare by ear, promote, speak."""
+from __future__ import annotations
+
+import random
+from collections.abc import Callable
+from datetime import datetime, timezone
+from pathlib import Path
+from uuid import uuid4
+
+from ..consent import ConsentError, ConsentScope
+from ..dataset import DatasetRegistry, verify_asset_audio
+from .config import TrainingConfig
+from .engine import EngineError, Progress, VoiceEngine
+from .lock import exclusive_lock
+from .snapshot import DatasetSnapshot, build_snapshot
+from .store import RunStatus, TrainingStore, VoiceModel
+
+# Around this length, more reference audio brings little extra speaker similarity
+# according to the benchmark in the model card of the base model.
+REFERENCE_SECONDS = 60.0
+MAX_COMPARISON_PAIRS = 5
+
+
+class TrainingService:
+    def __init__(self, *, registry: DatasetRegistry, store: TrainingStore, engine: VoiceEngine,
+                 runs_dir: str | Path):
+        self.registry = registry
+        self.store = store
+        self.engine = engine
+        self.runs_dir = Path(runs_dir).expanduser().resolve()
+
+    def _require_engine(self) -> None:
+        if problems := self.engine.problems():
+            raise EngineError("the training engine is not ready:\n- " + "\n- ".join(problems))
+
+    def _require_consent(self, snapshot: DatasetSnapshot) -> None:
+        for grant_id in snapshot.grant_ids:
+            grant = self.registry.ledger.require(grant_id, ConsentScope.BASE_VOICE_TRAINING)
+            if grant.subject_id != snapshot.subject_id:
+                raise ConsentError("consent subject does not match the training data")
+
+    def train(self, *, subject_id: str, config: TrainingConfig,
+              on_progress: Callable[[Progress], None] = lambda progress: None,
+              on_snapshot: Callable[[DatasetSnapshot], None] = lambda snapshot: None) -> VoiceModel:
+        """Train on the currently approved recordings and register a candidate model."""
+        self._require_engine()
+        with exclusive_lock(self.runs_dir / "training.lock"):
+            self.store.close_stale_runs()
+            snapshot = build_snapshot(self.registry, subject_id=subject_id)
+            on_snapshot(snapshot)
+            run_id = f"{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}-{uuid4().hex[:6]}"
+            work_dir = self.runs_dir / run_id
+            work_dir.mkdir(parents=True)
+            snapshot.save(work_dir / "snapshot.json")
+            self.store.start_run(run_id=run_id, subject_id=subject_id, engine=self.engine.name,
+                                 engine_version=self.engine.version(), config=config.to_dict())
+
+            def guard() -> None:
+                self._require_consent(snapshot)
+
+            try:
+                self.engine.prepare(snapshot.training, work_dir, config, guard)
+                artifact = self.engine.train(work_dir, config, guard, on_progress)
+                guard()  # Consent may have been withdrawn during the last steps.
+                return self.store.add_model(model_id=f"voice-{run_id}", run_id=run_id,
+                                            subject_id=subject_id, engine=self.engine.name,
+                                            adapter_path=artifact.path,
+                                            validation_loss=artifact.validation_loss)
+            except KeyboardInterrupt:
+                self.store.finish_run(run_id, RunStatus.CANCELLED, "stopped by the user")
+                raise
+            except ConsentError as exc:
+                self.store.finish_run(run_id, RunStatus.CANCELLED, f"consent: {exc}")
+                raise
+            except Exception as exc:
+                self.store.finish_run(run_id, RunStatus.FAILED, str(exc))
+                raise
+
+    def snapshot_of(self, model: VoiceModel) -> DatasetSnapshot:
+        return DatasetSnapshot.load(self.runs_dir / model.run_id / "snapshot.json")
+
+    def _references(self, snapshot: DatasetSnapshot) -> list[Path]:
+        paths, seconds = [], 0.0
+        for item in snapshot.training:
+            verify_asset_audio(self.registry.get(item.asset_id))
+            paths.append(Path(item.path))
+            seconds += item.duration_seconds
+            if seconds >= REFERENCE_SECONDS:
+                break
+        return paths
+
+    def speak(self, model: VoiceModel, text: str, output: Path, *, seed: int = 0,
+              device: str | None = None) -> None:
+        """Synthesize with a model, provided every consent behind it is still active."""
+        if not text.strip():
+            raise ValueError("text must not be empty")
+        if output.exists():
+            raise FileExistsError(output)
+        snapshot = self.snapshot_of(model)
+        self._require_consent(snapshot)
+        self._require_engine()
+        self.engine.synthesize(text, references=self._references(snapshot),
+                               adapter=Path(model.adapter_path), output=output, seed=seed,
+                               device=device)
+
+    def compare(self, model_id: str, *, device: str | None = None,
+                on_pair: Callable[[int, int], None] = lambda done, total: None) -> None:
+        """Synthesize held-out sentences with the model and with its baseline.
+
+        The baseline is the promoted model, or the untrained engine imitating the same
+        reference recordings when nothing is promoted yet. Both use the same seed.
+        """
+        model = self.store.model(model_id)
+        snapshot = self.snapshot_of(model)
+        self._require_consent(snapshot)
+        self._require_engine()
+        promoted = self.store.promoted(model.subject_id)
+        if promoted is not None and promoted.model_id == model_id:
+            raise ValueError("the model is already promoted")
+        references = self._references(snapshot)
+        baseline_references = references
+        if promoted is not None:
+            promoted_snapshot = self.snapshot_of(promoted)
+            try:
+                self._require_consent(promoted_snapshot)
+            except ConsentError:
+                promoted = None  # A model without consent must not speak, not even as a baseline.
+            else:
+                baseline_references = self._references(promoted_snapshot)
+        directory = self.runs_dir / model.run_id / f"comparison-{uuid4().hex[:6]}"
+        texts = sorted({item.transcript for item in snapshot.held_out})[:MAX_COMPARISON_PAIRS]
+        pairs = []
+        for index, text in enumerate(texts, start=1):
+            trained_is_a = random.random() < 0.5
+            first, second = directory / f"{index:02d}-a.wav", directory / f"{index:02d}-b.wav"
+            trained, baseline = (first, second) if trained_is_a else (second, first)
+            self.engine.synthesize(text, references=references, adapter=Path(model.adapter_path),
+                                   output=trained, seed=index, device=device)
+            self.engine.synthesize(text, references=baseline_references,
+                                   adapter=Path(promoted.adapter_path) if promoted else None,
+                                   output=baseline, seed=index, device=device)
+            pairs.append((promoted.model_id if promoted else "untrained", text, trained, baseline,
+                          trained_is_a))
+            on_pair(index, len(texts))
+        self.store.replace_pairs(model_id, pairs)
+
+    def promote(self, model_id: str) -> VoiceModel:
+        self._require_consent(self.snapshot_of(self.store.model(model_id)))
+        return self.store.promote(model_id)

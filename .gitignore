@@ -1,0 +1,13 @@
+# Python
+__pycache__/
+*.egg-info/
+.venv/
+.pytest_cache/
+
+# Local voice data, models and private work notes: never commit these
+.worklog/
+myvoice-data/
+*.wav
+*.sqlite3
+*.safetensors
+*.pt

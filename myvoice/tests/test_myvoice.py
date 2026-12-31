@@ -99,7 +99,7 @@ def test_dataset_review_state_persists_across_registry_instances(tmp_path):
 
 
 def test_dataset_rejected_assets_never_enter_training_set(tmp_path):
-    audio = tmp_path / "sample.wav"; audio.write_bytes(b"local-only-audio")
+    audio = tmp_path / "sample.wav"; write_test_wav(audio)
     ledger = ConsentLedger(tmp_path / "consent.sqlite3"); issued = ledger.issue(grant())
     registry = DatasetRegistry(tmp_path / "dataset.sqlite3", ledger)
     registry.register(audio, asset_id="a1", subject_id="local-user", duration_seconds=2,
