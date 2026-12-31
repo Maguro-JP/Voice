@@ -170,11 +170,11 @@ def test_database_from_before_transcripts_is_upgraded(tmp_path, workspace):
 
 # Training
 
-def test_training_registers_best_checkpoint_as_candidate(service):
+def test_training_registers_final_checkpoint_as_candidate(service):
     progress = []
     model = train(service, on_progress=progress.append)
     assert model.status is ModelStatus.CANDIDATE and model.validation_loss == 0.9
-    assert Path(model.adapter_path).name == "checkpoint_best_val_loss_0000020_0.900000"
+    assert Path(model.adapter_path).name == "checkpoint_final"
     assert [(p.step, p.loss, p.validation) for p in progress] == [(10, 1.5, False), (20, 0.9, True)]
     assert [r.status for r in service.store.runs()] == [RunStatus.SUCCEEDED]
     manifest = (service.runs_dir / model.run_id / "manifest.jsonl").read_text(encoding="utf-8")
@@ -400,7 +400,7 @@ def test_every_option_exists_in_the_real_engine(tmp_path, monkeypatch):
             Path(argv[argv.index("--output-wav") + 1]).touch()
 
     monkeypatch.setattr(irodori, "run_supervised", capture)
-    monkeypatch.setattr(IrodoriEngine, "_select_checkpoint", staticmethod(lambda directory: None))
+    monkeypatch.setattr(IrodoriEngine, "_final_checkpoint", staticmethod(lambda directory: None))
     adapter = IrodoriEngine(root, tmp_path / "model.safetensors")
     assert adapter.version() == irodori.SUPPORTED_COMMIT
     config = TrainingConfig(device="cuda")

@@ -93,4 +93,4 @@ asset list across consent changes.
   The current boolean attestation is a development stub. Production UI must
   not let an arbitrary user self-assert it.
 - The ledger stores consent metadata only, not audio or identity documents.
-- Training drives an external engine; it has not been verified on a real voice yet.
+- Training drives an external engine; only a short run on synthetic speech has been verified so far.

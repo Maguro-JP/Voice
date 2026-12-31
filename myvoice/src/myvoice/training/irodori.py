@@ -25,7 +25,6 @@ CODEC_REPO = "Aratako/Semantic-DACVAE-Japanese-32dim"
 
 _TRAIN_LINE = re.compile(r"^step=(\d+) loss=([0-9.eE+-]+)")
 _VALID_LINE = re.compile(r"^valid (?:final )?step=(\d+) loss=([0-9.eE+-]+)")
-_BEST_CHECKPOINT = re.compile(r"^checkpoint_best_val_loss_(\d+)_([0-9.]+)$")
 _WATERMARK_WARNING = "will not be watermarked"
 
 # Runs inside the engine environment. Everything needed later is cached here, because
@@ -164,24 +163,31 @@ class IrodoriEngine:
 
     def train(self, work_dir: Path, config: TrainingConfig, guard: Guard,
               on_progress: Callable[[Progress], None]) -> TrainedArtifact:
+        validation_loss: float | None = None
+
         def on_line(line: str) -> None:
+            nonlocal validation_loss
             if progress := parse_progress(line):
+                if progress.validation:
+                    validation_loss = progress.loss
                 on_progress(progress)
 
         run_supervised(self._train_argv(work_dir, config), cwd=self.engine_dir,
                        env=self._environment(offline=True), log_path=work_dir / "train.log",
                        guard=guard, on_line=on_line)
-        return self._select_checkpoint(work_dir / "checkpoints")
+        return TrainedArtifact(self._final_checkpoint(work_dir / "checkpoints"), validation_loss)
 
     @staticmethod
-    def _select_checkpoint(directory: Path) -> TrainedArtifact:
-        """Prefer the lowest validation loss; a longer run is not always a better one."""
-        candidates = [(float(match[2]), path) for path in directory.glob("checkpoint_best_val_loss_*")
-                      if (match := _BEST_CHECKPOINT.match(path.name))]
-        loss, path = min(candidates, default=(None, directory / "checkpoint_final"))
+    def _final_checkpoint(directory: Path) -> Path:
+        """The end of the schedule, where the learning rate has decayed.
+
+        The checkpoint with the lowest validation loss is not used: with the few clips of a
+        personal dataset that loss is dominated by the random noise of each pass.
+        """
+        path = directory / "checkpoint_final"
         if not (path / "adapter_model.safetensors").is_file():
             raise EngineError(f"training finished without a usable checkpoint in {directory}")
-        return TrainedArtifact(path, loss)
+        return path
 
     def synthesize(self, text: str, *, references: Sequence[Path], adapter: Path | None,
                    output: Path, seed: int, device: str | None = None) -> None:

@@ -32,10 +32,11 @@ Updated: 2027-01-01 (JST)
 - [x] Blind listening comparison as the promotion gate
 - [x] `myvoice` command line from consent to speech
 - [x] Test suite executed on Linux with Python 3.13; training tests use stand-in engine scripts, and the adapter's options are checked against the source of the pinned engine revision
+- [x] Real engine run on Linux CPU: import, 20-step training, comparison and synthesis, using 16 clips (84 s) of a synthetic voice. This shows that the pipeline works, not that the voice improves
 
 ## Not implemented / not verified
 
-- [ ] Training and synthesis with the real engine (dependencies, GPU memory use, duration, quality)
+- [ ] Voice quality after training, GPU operation, GPU memory use and duration
 - [ ] Training defaults (steps, learning rate, minimum recording length) on a real voice
 - [ ] Resuming an interrupted training run
 - [ ] Objective evaluation: speaker similarity, ASR error rate
