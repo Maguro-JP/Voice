@@ -21,7 +21,7 @@ from myvoice.training.engine import EngineError
 from myvoice.training.irodori import IrodoriEngine, parse_progress
 from myvoice.training.lock import TrainingInProgress, exclusive_lock
 from myvoice.training.service import TrainingService
-from myvoice.training.snapshot import DatasetNotReady, build_snapshot
+from myvoice.training.snapshot import DatasetNotReady, DatasetSnapshot, build_snapshot
 from myvoice.training.store import ModelStatus, PromotionBlocked, RunStatus, Vote
 
 FAKE_ENGINE = Path(__file__).parent / "fake_engine"
@@ -202,6 +202,46 @@ def test_training_stops_when_engine_drops_a_recording(service, workspace):
             break
     with pytest.raises(EngineError, match="encoded"):
         train(service)
+
+
+def test_crashed_training_resumes_from_last_complete_checkpoint(service, monkeypatch):
+    monkeypatch.setenv("FAKE_ENGINE", "crash")
+    with pytest.raises(EngineError):
+        train(service)
+    (run,) = service.store.runs()
+    monkeypatch.delenv("FAKE_ENGINE")
+    model = service.resume(run.run_id)
+    log = (service.runs_dir / run.run_id / "train.log").read_text(encoding="utf-8")
+    assert "RESUMED checkpoint_0000006" in log
+    assert model.run_id == run.run_id and service.store.run(run.run_id).status is RunStatus.SUCCEEDED
+    with pytest.raises(ValueError, match="already complete"):
+        service.resume(run.run_id)
+
+
+def test_resume_without_checkpoint_starts_the_run_over(service, monkeypatch):
+    monkeypatch.setenv("FAKE_ENGINE", "oom")
+    with pytest.raises(EngineError):
+        train(service)
+    monkeypatch.delenv("FAKE_ENGINE")
+    model = service.resume(service.store.runs()[0].run_id)
+    assert "RESUMED" not in (service.runs_dir / model.run_id / "train.log").read_text(encoding="utf-8")
+
+
+def test_resume_refuses_changed_recordings_and_revoked_consent(service, workspace, monkeypatch):
+    monkeypatch.setenv("FAKE_ENGINE", "crash")
+    with pytest.raises(EngineError):
+        train(service)
+    run_id = service.store.runs()[0].run_id
+    monkeypatch.delenv("FAKE_ENGINE")
+    item = DatasetSnapshot.load(service.runs_dir / run_id / "snapshot.json").training[0]
+    workspace.registry.set_transcript(item.asset_id, "直した文章です。")
+    workspace.registry.review(item.asset_id, approve=True, reviewer="owner")
+    with pytest.raises(ValueError, match="changed after"):
+        service.resume(run_id)
+    workspace.ledger.revoke(workspace.settings()["grant_id"])
+    with pytest.raises(ConsentError):
+        service.resume(run_id)
+    assert service.store.run(run_id).status is RunStatus.FAILED
 
 
 def _process_gone(pid):
@@ -385,6 +425,42 @@ def test_cli_guided_recording_saves_approved_clip_with_transcript(workspace, mon
     assert len(list((workspace.home / "recordings").glob("*.wav"))) == 1
 
 
+# Deletion
+
+def test_delete_data_removes_only_revoked_data(service, workspace, tmp_path, monkeypatch, capsys):
+    run = lambda: cli.main(["--home", str(workspace.home), "delete-data"])
+    original = write_wav(tmp_path / "mine.wav", 900)
+    cli.main(["--home", str(workspace.home), "import", str(original), "--text", "秘密の文章です。"])
+    old = train(service)
+    service.compare(old.model_id)
+    assert run() == 0 and len(workspace.registry.list_assets()) == 21  # Consent is active.
+
+    workspace.ledger.revoke(workspace.settings()["grant_id"])
+    grant_consent(workspace)
+    for index in range(100, 120):
+        add_recording(workspace, index)
+    new = train(service)
+    answers(monkeypatch, "y", "いいえ")
+    assert run() == 0 and len(workspace.registry.list_assets()) == 41  # Not confirmed.
+
+    answers(monkeypatch, "y", "削除")
+    assert run() == 0
+    assert {a.asset_id for a in workspace.registry.list_assets()} == {f"clip-{i}" for i in range(100, 120)}
+    assert original.exists() and len(list((workspace.home / "recordings").iterdir())) == 20
+    assert not (service.runs_dir / old.run_id).exists() and Path(new.adapter_path).exists()
+    assert service.store.model(old.model_id).status is ModelStatus.DELETED
+    assert service.store.pairs(old.model_id) == []
+    for database in workspace.home.glob("*.sqlite3"):
+        assert "秘密の文章".encode() not in database.read_bytes()
+    with pytest.raises(FileNotFoundError):
+        service.speak(service.store.model(old.model_id), "こんにちは", tmp_path / "x.wav")
+    with pytest.raises(ValueError, match="no longer exists"):
+        service.store.finish_run(old.run_id, RunStatus.FAILED)
+        service.resume(old.run_id)
+    capsys.readouterr()
+    assert run() == 0 and "対象はありません" in capsys.readouterr().out
+
+
 # Compatibility with the real engine source; needs its checkout but none of its dependencies
 
 @pytest.mark.skipif("IRODORI_TTS_DIR" not in os.environ, reason="set IRODORI_TTS_DIR to an engine checkout")
@@ -406,6 +482,8 @@ def test_every_option_exists_in_the_real_engine(tmp_path, monkeypatch):
     config = TrainingConfig(device="cuda")
     adapter.prepare([], tmp_path, config, lambda: None)
     adapter.train(tmp_path, config, lambda: None, lambda progress: None)
+    monkeypatch.setattr(IrodoriEngine, "_latest_checkpoint", staticmethod(lambda directory: tmp_path))
+    adapter.train(tmp_path, config, lambda: None, lambda progress: None, resume=True)
     adapter.synthesize("x", references=[tmp_path], adapter=tmp_path, output=tmp_path / "o.wav",
                        seed=0, device="cuda")
     sources = {"prepare_manifest.py": "prepare_manifest.py", "infer.py": "infer.py",

@@ -33,14 +33,15 @@ Updated: 2027-01-01 (JST)
 - [x] `myvoice` command line from consent to speech
 - [x] Test suite executed on Linux with Python 3.13; training tests use stand-in engine scripts, and the adapter's options are checked against the source of the pinned engine revision
 - [x] Real engine run on Linux CPU: import, 20-step training, comparison and synthesis, using 16 clips (84 s) of a synthetic voice. This shows that the pipeline works, not that the voice improves
+- [x] Resuming a stopped run from its last complete checkpoint (verified with the real engine on CPU)
+- [x] Deletion of recordings, transcripts, training data and models after revocation
 
 ## Not implemented / not verified
 
 - [ ] Voice quality after training, GPU operation, GPU memory use and duration
 - [ ] Training defaults (steps, learning rate, minimum recording length) on a real voice
-- [ ] Resuming an interrupted training run
 - [ ] Objective evaluation: speaker similarity, ASR error rate
-- [ ] Deletion workflow for recordings and derived models after revocation
+- [ ] Cleanup of recordings left unregistered when the recorder is interrupted before confirmation
 
 - [ ] Test suite execution in a Python 3.11+ Windows environment
 - [ ] Physical microphone and device compatibility testing on Windows

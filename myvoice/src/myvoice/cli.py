@@ -14,6 +14,7 @@ from .audio_quality import inspect_wav
 from .capture import RecordingController, RecordingError, create_windows_recorder, list_input_devices
 from .consent import ConsentScope, issue_grant
 from .dataset import DatasetAsset, DatasetRegistry, ReviewStatus
+from .erasure import DataEraser
 from .ledger import ConsentLedger
 from .prompts import PROMPT_BANK, select_next_prompt
 from .training.config import PRESETS, TrainingConfig
@@ -117,7 +118,35 @@ def consent_revoke(workspace: Workspace, args: argparse.Namespace) -> None:
         print("撤回しませんでした。")
         return
     workspace.ledger.revoke(grant_id)
-    print(f"撤回しました。ファイルは削除していません。保存場所: {workspace.home}")
+    print(f"撤回しました。ファイルは削除していません。保存場所: {workspace.home}\n"
+          "録音とモデルも消す場合は、必要な控えを取ってから myvoice delete-data を実行してください。")
+
+
+def delete_data(workspace: Workspace, args: argparse.Namespace) -> None:
+    eraser = DataEraser(registry=workspace.registry, store=workspace.store,
+                        recordings_dir=workspace.home / "recordings", runs_dir=workspace.home / "runs")
+    plan = eraser.plan()
+    if plan.empty:
+        print("削除の対象はありません。対象になるのは、同意を撤回した録音とそのモデルだけです。")
+        return
+    print(f"控えの取り方: 次のフォルダーを丸ごと別の場所へコピーしてください。\n  {workspace.home}\n"
+          "\n削除するもの（元に戻せません）:")
+    for asset in plan.recordings:
+        print(f"  録音 {asset.local_path}")
+    for run_id in plan.run_ids:
+        print(f"  学習データとモデル {workspace.home / 'runs' / run_id}")
+    if plan.external:
+        print("登録情報だけを消し、元のファイルは残すもの:")
+        for asset in plan.external:
+            print(f"  {asset.local_path}")
+    print("speak で保存した音声と、ご自身で取った控えは対象外です。")
+    if _ask("必要な控えは取りましたか？（不要な場合も y） [y/n]: ", "yn") != "y" or \
+            input("削除するには「削除」と入力してください: ").strip() != "削除":
+        print("削除しませんでした。")
+        return
+    eraser.erase(plan)
+    print(f"削除しました: 録音 {len(plan.recordings)} 件、登録情報のみ {len(plan.external)} 件、"
+          f"学習 {len(plan.run_ids)} 件")
 
 
 # recordings
@@ -260,8 +289,12 @@ def engine_check(workspace: Workspace, args: argparse.Namespace) -> None:
 
 
 def train(workspace: Workspace, args: argparse.Namespace) -> None:
-    config = TrainingConfig(max_steps=args.steps or PRESETS[args.preset], batch_size=args.batch_size,
-                            seed=args.seed, device=args.device)
+    if args.resume:
+        config = TrainingConfig(**workspace.store.run(args.resume).config)
+        print("開始時と同じ録音と設定で続けます。--steps などの指定は使いません。")
+    else:
+        config = TrainingConfig(max_steps=args.steps or PRESETS[args.preset],
+                                batch_size=args.batch_size, seed=args.seed, device=args.device)
 
     def on_snapshot(snapshot: DatasetSnapshot) -> None:
         print(f"学習: {len(snapshot.training)} 件 {snapshot.training_seconds:.0f} 秒 / "
@@ -275,8 +308,11 @@ def train(workspace: Workspace, args: argparse.Namespace) -> None:
         label = "検証" if progress.validation else "学習"
         print(f"[{progress.step}/{config.max_steps}] {label} loss={progress.loss:.4f}", flush=True)
 
-    model = workspace.service().train(subject_id=SUBJECT_ID, config=config,
-                                      on_progress=on_progress, on_snapshot=on_snapshot)
+    if args.resume:
+        model = workspace.service().resume(args.resume, on_progress=on_progress)
+    else:
+        model = workspace.service().train(subject_id=SUBJECT_ID, config=config,
+                                          on_progress=on_progress, on_snapshot=on_snapshot)
     print(f"候補モデルを登録しました: {model.model_id}\n"
           f"次は myvoice compare {model.model_id} で聞き比べ用の音声を作ってください。")
 
@@ -345,6 +381,7 @@ def build_parser() -> argparse.ArgumentParser:
     add(consent, "grant", consent_grant, "学習に同意する")
     add(consent, "revoke", consent_revoke, "同意を撤回する")
 
+    add(commands, "delete-data", delete_data, "撤回済みの録音とモデルを削除する")
     add(commands, "devices", devices, "マイクの一覧を表示する")
     command = add(commands, "record", record, "文章を見ながら録音する")
     command.add_argument("--device", type=int, help="マイクの番号（myvoice devices で確認）")
@@ -366,6 +403,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     device_help = "計算に使う装置（例: cuda, cpu）。省略時は自動"
     command = add(commands, "train", train, "承認済みの録音で学習する")
+    command.add_argument("--resume", metavar="実行名", help="止まった学習を続きから行う（myvoice models で確認）")
     command.add_argument("--preset", choices=PRESETS, default="standard")
     command.add_argument("--steps", type=int, help="学習の回数。指定すると preset より優先")
     command.add_argument("--batch-size", type=int, default=TrainingConfig().batch_size)

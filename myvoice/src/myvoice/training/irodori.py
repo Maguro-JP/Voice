@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+import zipfile
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
@@ -25,6 +26,7 @@ CODEC_REPO = "Aratako/Semantic-DACVAE-Japanese-32dim"
 
 _TRAIN_LINE = re.compile(r"^step=(\d+) loss=([0-9.eE+-]+)")
 _VALID_LINE = re.compile(r"^valid (?:final )?step=(\d+) loss=([0-9.eE+-]+)")
+_CHECKPOINT_STEP = re.compile(r"^checkpoint_(?:best_val_loss_)?(\d+)(?:_[0-9.]+)?$")
 _WATERMARK_WARNING = "will not be watermarked"
 
 # Runs inside the engine environment. Everything needed later is cached here, because
@@ -162,7 +164,7 @@ class IrodoriEngine:
         return argv
 
     def train(self, work_dir: Path, config: TrainingConfig, guard: Guard,
-              on_progress: Callable[[Progress], None]) -> TrainedArtifact:
+              on_progress: Callable[[Progress], None], *, resume: bool = False) -> TrainedArtifact:
         validation_loss: float | None = None
 
         def on_line(line: str) -> None:
@@ -172,10 +174,29 @@ class IrodoriEngine:
                     validation_loss = progress.loss
                 on_progress(progress)
 
-        run_supervised(self._train_argv(work_dir, config), cwd=self.engine_dir,
+        argv = self._train_argv(work_dir, config)
+        if resume:
+            checkpoint = self._latest_checkpoint(work_dir / "checkpoints")
+            if checkpoint is None:
+                raise EngineError(f"no checkpoint to resume from in {work_dir}")
+            argv += ["--resume", str(checkpoint)]
+        run_supervised(argv, cwd=self.engine_dir,
                        env=self._environment(offline=True), log_path=work_dir / "train.log",
                        guard=guard, on_line=on_line)
         return TrainedArtifact(self._final_checkpoint(work_dir / "checkpoints"), validation_loss)
+
+    def can_resume(self, work_dir: Path) -> bool:
+        return self._latest_checkpoint(work_dir / "checkpoints") is not None
+
+    @staticmethod
+    def _latest_checkpoint(directory: Path) -> Path | None:
+        """The newest complete checkpoint; one cut off while being written is skipped."""
+        found = [(int(match[1]), path) for path in directory.glob("checkpoint_*")
+                 if (match := _CHECKPOINT_STEP.match(path.name))
+                 and (path / "adapter_model.safetensors").is_file()
+                 # The trainer state is written last, as a zip whose index is at the end.
+                 and zipfile.is_zipfile(path / "trainer_state.pt")]
+        return max(found, default=(0, None))[1]
 
     @staticmethod
     def _final_checkpoint(directory: Path) -> Path:

@@ -22,6 +22,7 @@ class ModelStatus(StrEnum):
     CANDIDATE = "candidate"
     PROMOTED = "promoted"
     RETIRED = "retired"
+    DELETED = "deleted"  # Files were erased; the row remains as a record.
 
 
 class Vote(StrEnum):
@@ -104,6 +105,7 @@ class TrainingStore:
         db = sqlite3.connect(self.database_path, timeout=10)
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys = ON")
+        db.execute("PRAGMA secure_delete = ON")  # Overwrite deleted text in the file.
         return db
 
     # Runs
@@ -125,6 +127,26 @@ class TrainingStore:
         with closing(self._connect()) as db, db:
             db.execute("UPDATE training_runs SET status=?, finished_at=? WHERE status=?",
                        (RunStatus.INTERRUPTED, _now(), RunStatus.RUNNING))
+
+    def reopen_run(self, run_id: str) -> None:
+        with closing(self._connect()) as db, db:
+            db.execute("UPDATE training_runs SET status=?, finished_at=NULL, detail=NULL WHERE run_id=?",
+                       (RunStatus.RUNNING, run_id))
+
+    def run(self, run_id: str) -> TrainingRun:
+        for run in self.runs():
+            if run.run_id == run_id:
+                return run
+        raise KeyError(f"unknown training run: {run_id}")
+
+    def erase_run(self, run_id: str) -> None:
+        """Forget sentences and logs of a run whose files were deleted."""
+        with closing(self._connect()) as db, db:
+            db.execute("UPDATE training_runs SET detail=? WHERE run_id=?", ("data deleted", run_id))
+            for row in db.execute("SELECT model_id FROM voice_models WHERE run_id=? AND status<>?",
+                                  (run_id, ModelStatus.DELETED)).fetchall():
+                db.execute("DELETE FROM comparison_pairs WHERE model_id=?", (row["model_id"],))
+                self._set_status(db, row["model_id"], ModelStatus.DELETED, _now())
 
     def runs(self) -> list[TrainingRun]:
         with closing(self._connect()) as db:

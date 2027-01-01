@@ -76,6 +76,7 @@ class DatasetRegistry:
     def _connect(self):
         db = sqlite3.connect(self.database_path, timeout=10)
         db.row_factory = sqlite3.Row
+        db.execute("PRAGMA secure_delete = ON")  # Overwrite deleted text in the file.
         return db
 
     def _initialize(self):
@@ -204,6 +205,12 @@ class DatasetRegistry:
                 WHERE asset_id=?
             """, (transcript, asset_id))
         return self.get(asset_id)
+
+    def forget(self, asset_id: str) -> None:
+        """Remove a recording's metadata, transcript and review notes. Files are not touched."""
+        with closing(self._connect()) as db, db:
+            db.execute("DELETE FROM dataset_review_events WHERE asset_id=?", (asset_id,))
+            db.execute("DELETE FROM dataset_assets WHERE asset_id=?", (asset_id,))
 
     def review(self, asset_id: str, *, approve: bool, reviewer: str, note: str = "") -> DatasetAsset:
         if not reviewer.strip():

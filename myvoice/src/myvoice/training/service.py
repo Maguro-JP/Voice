@@ -8,7 +8,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from ..consent import ConsentError, ConsentScope
-from ..dataset import DatasetRegistry, verify_asset_audio
+from ..dataset import DatasetRegistry, ReviewStatus, verify_asset_audio
 from .config import TrainingConfig
 from .engine import EngineError, Progress, VoiceEngine
 from .lock import exclusive_lock
@@ -54,27 +54,65 @@ class TrainingService:
             snapshot.save(work_dir / "snapshot.json")
             self.store.start_run(run_id=run_id, subject_id=subject_id, engine=self.engine.name,
                                  engine_version=self.engine.version(), config=config.to_dict())
+            return self._execute(run_id, snapshot, config, on_progress, resume=False)
 
-            def guard() -> None:
-                self._require_consent(snapshot)
+    def resume(self, run_id: str, *,
+               on_progress: Callable[[Progress], None] = lambda progress: None) -> VoiceModel:
+        """Continue a stopped run from its last checkpoint, with its own data and settings."""
+        self._require_engine()
+        with exclusive_lock(self.runs_dir / "training.lock"):
+            self.store.close_stale_runs()
+            run = self.store.run(run_id)
+            if run.status is RunStatus.SUCCEEDED:
+                raise ValueError("the run is already complete")
+            if (run.engine, run.engine_version) != (self.engine.name, self.engine.version()):
+                raise ValueError("the run was started with another engine version; start a new run")
+            path = self.runs_dir / run_id / "snapshot.json"
+            if not path.is_file():
+                raise ValueError("the data of this run no longer exists; start a new run")
+            snapshot = DatasetSnapshot.load(path)
+            self._require_consent(snapshot)
+            self._require_unchanged(snapshot)
+            self.store.reopen_run(run_id)
+            return self._execute(run_id, snapshot, TrainingConfig(**run.config), on_progress,
+                                 resume=self.engine.can_resume(self.runs_dir / run_id))
 
+    def _require_unchanged(self, snapshot: DatasetSnapshot) -> None:
+        for item in snapshot.training:
             try:
+                asset = self.registry.get(item.asset_id)
+            except KeyError:
+                asset = None
+            if asset is None or asset.review_status is not ReviewStatus.APPROVED or \
+                    (asset.transcript, asset.sha256) != (item.transcript, item.sha256):
+                raise ValueError(f"recording {item.asset_id} changed after the run started; start a new run")
+            verify_asset_audio(asset)
+
+    def _execute(self, run_id: str, snapshot: DatasetSnapshot, config: TrainingConfig,
+                 on_progress: Callable[[Progress], None], *, resume: bool) -> VoiceModel:
+        work_dir = self.runs_dir / run_id
+
+        def guard() -> None:
+            self._require_consent(snapshot)
+
+        try:
+            if not resume:
                 self.engine.prepare(snapshot.training, work_dir, config, guard)
-                artifact = self.engine.train(work_dir, config, guard, on_progress)
-                guard()  # Consent may have been withdrawn during the last steps.
-                return self.store.add_model(model_id=f"voice-{run_id}", run_id=run_id,
-                                            subject_id=subject_id, engine=self.engine.name,
-                                            adapter_path=artifact.path,
-                                            validation_loss=artifact.validation_loss)
-            except KeyboardInterrupt:
-                self.store.finish_run(run_id, RunStatus.CANCELLED, "stopped by the user")
-                raise
-            except ConsentError as exc:
-                self.store.finish_run(run_id, RunStatus.CANCELLED, f"consent: {exc}")
-                raise
-            except Exception as exc:
-                self.store.finish_run(run_id, RunStatus.FAILED, str(exc))
-                raise
+            artifact = self.engine.train(work_dir, config, guard, on_progress, resume=resume)
+            guard()  # Consent may have been withdrawn during the last steps.
+            return self.store.add_model(model_id=f"voice-{run_id}", run_id=run_id,
+                                        subject_id=snapshot.subject_id, engine=self.engine.name,
+                                        adapter_path=artifact.path,
+                                        validation_loss=artifact.validation_loss)
+        except KeyboardInterrupt:
+            self.store.finish_run(run_id, RunStatus.CANCELLED, "stopped by the user")
+            raise
+        except ConsentError as exc:
+            self.store.finish_run(run_id, RunStatus.CANCELLED, f"consent: {exc}")
+            raise
+        except Exception as exc:
+            self.store.finish_run(run_id, RunStatus.FAILED, str(exc))
+            raise
 
     def snapshot_of(self, model: VoiceModel) -> DatasetSnapshot:
         return DatasetSnapshot.load(self.runs_dir / model.run_id / "snapshot.json")
