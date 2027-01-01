@@ -17,10 +17,11 @@ class ErasurePlan:
     recordings: tuple[DatasetAsset, ...]  # Recorded by MyVoice: file and metadata are deleted.
     external: tuple[DatasetAsset, ...]  # Imported: only metadata; the original file is the user's.
     run_ids: tuple[str, ...]
+    unregistered: tuple[Path, ...]  # Left in the recordings folder by a crash while recording.
 
     @property
     def empty(self) -> bool:
-        return not (self.recordings or self.external or self.run_ids)
+        return not (self.recordings or self.external or self.run_ids or self.unregistered)
 
 
 class DataEraser:
@@ -47,8 +48,10 @@ class DataEraser:
             path = self.runs_dir / run.run_id / "snapshot.json"
             if path.is_file() and any(map(self._revoked, DatasetSnapshot.load(path).grant_ids)):
                 run_ids.append(run.run_id)
+        registered = {Path(a.local_path) for a in self.registry.list_assets()}
+        unregistered = [p for p in sorted(self.recordings_dir.glob("*.wav")) if p not in registered]
         return ErasurePlan(tuple(internal), tuple(a for a in assets if a not in internal),
-                           tuple(run_ids))
+                           tuple(run_ids), tuple(unregistered))
 
     def erase(self, plan: ErasurePlan) -> None:
         """Delete files first and records second, so a failure can simply be retried."""
@@ -65,5 +68,7 @@ class DataEraser:
             for asset in plan.recordings:
                 Path(asset.local_path).unlink(missing_ok=True)
                 self.registry.forget(asset.asset_id)
+            for path in plan.unregistered:
+                path.unlink(missing_ok=True)
             for asset in plan.external:
                 self.registry.forget(asset.asset_id)

@@ -20,7 +20,7 @@ myvoice = "myvoice.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-myvoice = ["data/*.tsv"]
+myvoice = ["data/*.tsv", "data/*.py"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

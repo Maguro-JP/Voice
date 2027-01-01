@@ -17,7 +17,7 @@ from myvoice.consent import ConsentError, ConsentScope, issue_grant
 from myvoice.dataset import ReviewStatus
 from myvoice.training import irodori
 from myvoice.training.config import TrainingConfig
-from myvoice.training.engine import EngineError
+from myvoice.training.engine import EngineError, Measurement
 from myvoice.training.irodori import IrodoriEngine, parse_progress
 from myvoice.training.lock import TrainingInProgress, exclusive_lock
 from myvoice.training.service import TrainingService
@@ -49,6 +49,11 @@ def engine(tmp_path, monkeypatch):
     monkeypatch.setattr(IrodoriEngine, "python", Path(sys.executable))
     monkeypatch.setattr(IrodoriEngine, "version", lambda self: irodori.SUPPORTED_COMMIT)
     monkeypatch.delenv("FAKE_ENGINE", raising=False)
+    # The measuring script needs machine learning libraries; stand in for its results.
+    monkeypatch.setattr(IrodoriEngine, "measure", lambda self, clips, *, real, work_dir: [
+        Measurement(1.0, 0.0) if path in real else
+        Measurement(0.5, 0.2) if "|None|" in path.read_text(encoding="utf-8") else Measurement(0.8, 0.1)
+        for path, text in clips])
     return IrodoriEngine(directory, base)
 
 
@@ -383,7 +388,9 @@ def test_cli_from_consent_to_speech(tmp_path, engine, monkeypatch, capsys):
     assert run("speak", "こんにちは", "--output", str(tmp_path / "a.wav")) == 1  # Nothing promoted.
     assert run("compare", model_id) == 0
     answers(monkeypatch, *("a" if p.trained_is_a else "b" for p in space.store.pairs(model_id)))
+    capsys.readouterr()
     assert run("judge", model_id) == 0
+    assert "学習後: 類似度 0.800 / 読み誤り率 10.0%" in capsys.readouterr().out
     assert run("promote", model_id) == 0
     assert run("speak", "こんにちは", "--output", str(tmp_path / "a.wav")) == 0
     assert run("models") == 0 and run("recordings") == 0
@@ -408,6 +415,39 @@ def test_closed_input_ends_without_traceback(workspace, monkeypatch):
     monkeypatch.setattr("builtins.input", closed)
     assert cli.main(["--home", str(workspace.home), "consent", "revoke"]) == 130
     workspace.grant_id()  # Still active.
+
+
+def test_failed_measurement_keeps_the_listening_comparison(service, workspace, monkeypatch, capsys):
+    model = train(service)
+    def fail(self, *args, **kwargs):
+        raise EngineError("no model")
+    monkeypatch.setattr(IrodoriEngine, "measure", fail)
+    workspace.update_settings(engine_dir=str(service.engine.engine_dir),
+                              base_checkpoint=str(service.engine.base_checkpoint))
+    assert cli.main(["--home", str(workspace.home), "compare", model.model_id]) == 0
+    assert "測定できませんでした" in capsys.readouterr().out
+    assert service.store.pairs(model.model_id) and not service.store.measurements(model.model_id)
+
+
+def test_interrupted_confirmation_discards_the_take(workspace, monkeypatch):
+    class Microphone:
+        def __init__(self, **kwargs): pass
+        def start(self, on_audio, on_error): on_audio(struct.pack("<h", 3000) * 96000)
+        def stop(self): pass
+
+    answers(monkeypatch, "r", "")  # Input ends at the confirmation.
+    with pytest.raises(StopIteration):
+        cli.record(workspace, cli.build_parser().parse_args(["record"]), RecordingController(Microphone))
+    assert list((workspace.home / "recordings").glob("*.wav")) == []
+
+
+def test_delete_data_offers_recordings_left_by_a_crash(workspace, monkeypatch, capsys):
+    kept = add_recording(workspace, 1)
+    orphan = write_wav(workspace.home / "recordings" / "orphan.wav", 500)
+    answers(monkeypatch, "y", "削除")
+    assert cli.main(["--home", str(workspace.home), "delete-data"]) == 0
+    assert str(orphan) in capsys.readouterr().out and not orphan.exists()
+    assert Path(workspace.registry.get(kept).local_path).exists()
 
 
 def test_cli_guided_recording_saves_approved_clip_with_transcript(workspace, monkeypatch):

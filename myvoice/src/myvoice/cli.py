@@ -127,12 +127,14 @@ def delete_data(workspace: Workspace, args: argparse.Namespace) -> None:
                         recordings_dir=workspace.home / "recordings", runs_dir=workspace.home / "runs")
     plan = eraser.plan()
     if plan.empty:
-        print("削除の対象はありません。対象になるのは、同意を撤回した録音とそのモデルだけです。")
+        print("削除の対象はありません。対象になるのは、同意を撤回した録音とそのモデル、登録前に残された録音だけです。")
         return
     print(f"控えの取り方: 次のフォルダーを丸ごと別の場所へコピーしてください。\n  {workspace.home}\n"
           "\n削除するもの（元に戻せません）:")
     for asset in plan.recordings:
         print(f"  録音 {asset.local_path}")
+    for path in plan.unregistered:
+        print(f"  未登録の録音 {path}")
     for run_id in plan.run_ids:
         print(f"  学習データとモデル {workspace.home / 'runs' / run_id}")
     if plan.external:
@@ -145,7 +147,7 @@ def delete_data(workspace: Workspace, args: argparse.Namespace) -> None:
         print("削除しませんでした。")
         return
     eraser.erase(plan)
-    print(f"削除しました: 録音 {len(plan.recordings)} 件、登録情報のみ {len(plan.external)} 件、"
+    print(f"削除しました: 録音 {len(plan.recordings) + len(plan.unregistered)} 件、登録情報のみ {len(plan.external)} 件、"
           f"学習 {len(plan.run_ids)} 件")
 
 
@@ -181,7 +183,12 @@ def record(workspace: Workspace, args: argparse.Namespace,
             for warning in inspect_wav(path).warnings:
                 print(f"  注意: {warning}")
             print(f"  {result.duration_seconds:.1f} 秒")
-            if _ask("文章どおりに読めましたか？ y=採用 n=録り直し: ", "yn") == "n":
+            try:
+                accepted = _ask("文章どおりに読めましたか？ y=採用 n=録り直し: ", "yn") == "y"
+            except BaseException:
+                path.unlink()  # An unconfirmed take is discarded, as when recording is cancelled.
+                raise
+            if not accepted:
                 path.unlink()
                 continue
             _register(workspace, path, asset_id, prompt.text)
@@ -329,6 +336,11 @@ def list_models(workspace: Workspace, args: argparse.Namespace) -> None:
 def compare(workspace: Workspace, args: argparse.Namespace) -> None:
     workspace.service().compare(args.model_id, device=args.device,
                                 on_pair=lambda done, total: print(f"{done}/{total} 組を生成しました。"))
+    try:
+        print("声の類似度と読み誤りを測定しています。")
+        workspace.service().measure(args.model_id)
+    except EngineError as exc:
+        print(f"測定できませんでした。聞き比べはそのまま行えます。\n{exc}")
     print(f"次は myvoice judge {args.model_id} で聞き比べてください。")
 
 
@@ -350,6 +362,11 @@ def judge(workspace: Workspace, args: argparse.Namespace) -> None:
     votes = [pair.vote for pair in workspace.store.pairs(args.model_id)]
     print(f"\n学習後 {votes.count(Vote.TRAINED)} / 比較元 {votes.count(Vote.BASELINE)} / "
           f"同じ {votes.count(Vote.SAME)}")
+    # Shown only after voting so that the numbers cannot sway the listener.
+    if measured := workspace.store.measurements(args.model_id):
+        print("\n参考の測定値（類似度は高いほど本人に近い、読み誤り率は低いほど明瞭）")
+        for source, label in (("real", "本人の録音"), ("baseline", "比較元"), ("trained", "学習後")):
+            print(f"  {label}: 類似度 {measured[source].similarity:.3f} / 読み誤り率 {measured[source].cer:.1%}")
 
 
 def promote(workspace: Workspace, args: argparse.Namespace) -> None:

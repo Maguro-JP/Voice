@@ -35,6 +35,12 @@ class TrainedArtifact:
     validation_loss: float | None
 
 
+@dataclass(frozen=True, slots=True)
+class Measurement:
+    similarity: float  # Cosine to the real voice; higher is closer.
+    cer: float  # Character error rate of a speech recognizer; lower is clearer.
+
+
 Guard = Callable[[], None]  # Raises when the work must stop, e.g. consent was revoked.
 
 
@@ -51,6 +57,8 @@ class VoiceEngine(Protocol):
     def can_resume(self, work_dir: Path) -> bool: ...
     def synthesize(self, text: str, *, references: Sequence[Path], adapter: Path | None,
                    output: Path, seed: int, device: str | None = None) -> None: ...
+    def measure(self, clips: Sequence[tuple[Path, str]], *, real: Sequence[Path],
+                work_dir: Path) -> list[Measurement]: ...
 
 
 def _stop(process: subprocess.Popen) -> None:

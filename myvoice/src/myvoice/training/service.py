@@ -10,7 +10,7 @@ from uuid import uuid4
 from ..consent import ConsentError, ConsentScope
 from ..dataset import DatasetRegistry, ReviewStatus, verify_asset_audio
 from .config import TrainingConfig
-from .engine import EngineError, Progress, VoiceEngine
+from .engine import EngineError, Measurement, Progress, VoiceEngine
 from .lock import exclusive_lock
 from .snapshot import DatasetSnapshot, build_snapshot
 from .store import RunStatus, TrainingStore, VoiceModel
@@ -19,6 +19,7 @@ from .store import RunStatus, TrainingStore, VoiceModel
 # according to the benchmark in the model card of the base model.
 REFERENCE_SECONDS = 60.0
 MAX_COMPARISON_PAIRS = 5
+MAX_REAL_RECORDINGS = 10
 
 
 class TrainingService:
@@ -181,6 +182,35 @@ class TrainingService:
                           trained_is_a))
             on_pair(index, len(texts))
         self.store.replace_pairs(model_id, pairs)
+
+    def measure(self, model_id: str) -> dict[str, Measurement]:
+        """Measure the comparison clips against held-out recordings of the real voice.
+
+        The numbers inform the owner and do not decide promotion: no pass mark has been
+        established yet. The real recordings show what a perfect result would score.
+        """
+        pairs = self.store.pairs(model_id)
+        if not pairs:
+            raise ValueError("create a comparison first")
+        snapshot = self.snapshot_of(self.store.model(model_id))
+        self._require_consent(snapshot)
+        self._require_engine()
+        real = snapshot.held_out[:MAX_REAL_RECORDINGS]
+        for item in real:
+            verify_asset_audio(self.registry.get(item.asset_id))
+        clips = [("real", Path(item.path), item.transcript) for item in real]
+        clips += [("trained", Path(pair.trained_path), pair.text) for pair in pairs]
+        clips += [("baseline", Path(pair.baseline_path), pair.text) for pair in pairs]
+        results = self.engine.measure([(path, text) for _, path, text in clips],
+                                      real=[Path(item.path) for item in real],
+                                      work_dir=Path(pairs[0].trained_path).parent)
+        averages = {}
+        for source in ("real", "baseline", "trained"):
+            rows = [r for (name, _, _), r in zip(clips, results, strict=True) if name == source]
+            averages[source] = Measurement(sum(r.similarity for r in rows) / len(rows),
+                                           sum(r.cer for r in rows) / len(rows))
+        self.store.save_measurements(model_id, averages)
+        return averages
 
     def promote(self, model_id: str) -> VoiceModel:
         self._require_consent(self.snapshot_of(self.store.model(model_id)))

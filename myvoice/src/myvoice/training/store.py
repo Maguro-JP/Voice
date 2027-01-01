@@ -9,6 +9,8 @@ from datetime import datetime, timezone
 from enum import StrEnum
 from pathlib import Path
 
+from .engine import Measurement
+
 
 class RunStatus(StrEnum):
     RUNNING = "running"
@@ -101,6 +103,12 @@ class TrainingStore:
                 baseline TEXT NOT NULL, text TEXT NOT NULL, trained_path TEXT NOT NULL,
                 baseline_path TEXT NOT NULL, trained_is_a INTEGER NOT NULL, vote TEXT)""")
 
+        with closing(self._connect()) as db, db:
+            db.execute("""CREATE TABLE IF NOT EXISTS model_measurements (
+                model_id TEXT NOT NULL REFERENCES voice_models(model_id),
+                source TEXT NOT NULL CHECK(source IN ('real','baseline','trained')),
+                similarity REAL NOT NULL, cer REAL NOT NULL, PRIMARY KEY (model_id, source))""")
+
     def _connect(self) -> sqlite3.Connection:
         db = sqlite3.connect(self.database_path, timeout=10)
         db.row_factory = sqlite3.Row
@@ -146,6 +154,7 @@ class TrainingStore:
             for row in db.execute("SELECT model_id FROM voice_models WHERE run_id=? AND status<>?",
                                   (run_id, ModelStatus.DELETED)).fetchall():
                 db.execute("DELETE FROM comparison_pairs WHERE model_id=?", (row["model_id"],))
+                db.execute("DELETE FROM model_measurements WHERE model_id=?", (row["model_id"],))
                 self._set_status(db, row["model_id"], ModelStatus.DELETED, _now())
 
     def runs(self) -> list[TrainingRun]:
@@ -229,6 +238,7 @@ class TrainingStore:
         """Store a new comparison; votes on an earlier one no longer apply."""
         with closing(self._connect()) as db, db:
             db.execute("DELETE FROM comparison_pairs WHERE model_id=?", (model_id,))
+            db.execute("DELETE FROM model_measurements WHERE model_id=?", (model_id,))
             db.executemany("""INSERT INTO comparison_pairs
                 (model_id,baseline,text,trained_path,baseline_path,trained_is_a) VALUES (?,?,?,?,?,?)""",
                            [(model_id, baseline, text, str(trained), str(base), int(is_a))
@@ -241,6 +251,18 @@ class TrainingStore:
         return [ComparisonPair(r["pair_id"], r["model_id"], r["baseline"], r["text"],
                                r["trained_path"], r["baseline_path"], bool(r["trained_is_a"]),
                                Vote(r["vote"]) if r["vote"] else None) for r in rows]
+
+    def save_measurements(self, model_id: str, averages: dict[str, Measurement]) -> None:
+        with closing(self._connect()) as db, db:
+            db.execute("DELETE FROM model_measurements WHERE model_id=?", (model_id,))
+            db.executemany("INSERT INTO model_measurements VALUES (?,?,?,?)",
+                           [(model_id, source, m.similarity, m.cer) for source, m in averages.items()])
+
+    def measurements(self, model_id: str) -> dict[str, Measurement]:
+        """Average per source: the real recordings, the baseline and the trained model."""
+        with closing(self._connect()) as db:
+            rows = db.execute("SELECT * FROM model_measurements WHERE model_id=?", (model_id,)).fetchall()
+        return {r["source"]: Measurement(r["similarity"], r["cer"]) for r in rows}
 
     def vote(self, pair_id: int, vote: Vote) -> None:
         with closing(self._connect()) as db, db:

@@ -11,10 +11,11 @@ import re
 import subprocess
 import zipfile
 from collections.abc import Callable, Sequence
+from importlib.resources import as_file, files
 from pathlib import Path
 
 from .config import TrainingConfig
-from .engine import EngineError, Guard, Progress, TrainedArtifact, run_supervised
+from .engine import EngineError, Guard, Measurement, Progress, TrainedArtifact, run_supervised
 from .snapshot import SnapshotItem
 
 # The adapter was written against these revisions; others may use different options.
@@ -23,6 +24,9 @@ BASE_REPO = "Aratako/Irodori-TTS-v5-Small"
 BASE_REVISION = "041d283300abd513046421c706165700e0b2c1dd"
 BASE_SIZE_BYTES = 4_747_968_826
 CODEC_REPO = "Aratako/Semantic-DACVAE-Japanese-32dim"
+# Used only to measure results; (repository, revision).
+SPEAKER_MODEL = ("microsoft/wavlm-base-plus-sv", "feb593a6c23c1cc3d9510425c29b0a14d2b07b1e")
+SPEECH_MODEL = ("openai/whisper-small", "973afd24965f72e36ca33b3055d56a652f456b4d")
 
 _TRAIN_LINE = re.compile(r"^step=(\d+) loss=([0-9.eE+-]+)")
 _VALID_LINE = re.compile(r"^valid (?:final )?step=(\d+) loss=([0-9.eE+-]+)")
@@ -39,6 +43,9 @@ root = snapshot_download(sys.argv[1], revision=sys.argv[2],
                          allow_patterns=["model.safetensors", "tokenizer/*"])
 hf_hub_download(sys.argv[3], "weights.pth")
 silentcipher.get_model(model_type="44.1k", device="cpu")
+for name, revision in zip(sys.argv[4::2], sys.argv[5::2]):
+    snapshot_download(name, revision=revision, allow_patterns=["*.json", "*.txt",
+        "model.safetensors" if "whisper" in name else "pytorch_model.bin"])
 print("MYVOICE_BASE=" + root)
 """
 
@@ -107,7 +114,8 @@ class IrodoriEngine:
             if line.startswith("MYVOICE_BASE="):
                 root.append(line.removeprefix("MYVOICE_BASE="))
 
-        run_supervised([str(self.python), "-c", _FETCH_SCRIPT, BASE_REPO, BASE_REVISION, CODEC_REPO],
+        run_supervised([str(self.python), "-c", _FETCH_SCRIPT, BASE_REPO, BASE_REVISION, CODEC_REPO,
+                        *SPEAKER_MODEL, *SPEECH_MODEL],
                        cwd=self.engine_dir, env=self._environment(offline=False),
                        log_path=log_path, on_line=on_line)
         if not root:
@@ -231,3 +239,17 @@ class IrodoriEngine:
                               "discarded (run: myvoice engine fetch)")
         if not output.is_file():
             raise EngineError(f"the engine did not write {output}")
+
+    def measure(self, clips: Sequence[tuple[Path, str]], *, real: Sequence[Path],
+                work_dir: Path) -> list[Measurement]:
+        request, result = work_dir / "measure-request.json", work_dir / "measure-result.json"
+        request.write_text(json.dumps({
+            "real": [str(path) for path in real],
+            "clips": [{"path": str(path), "text": text} for path, text in clips],
+            "speaker_model": SPEAKER_MODEL, "speech_model": SPEECH_MODEL}, ensure_ascii=False),
+            encoding="utf-8")
+        with as_file(files("myvoice").joinpath("data/measure_speech.py")) as script:
+            run_supervised([str(self.python), str(script), str(request), str(result)],
+                           cwd=self.engine_dir, env=self._environment(offline=True),
+                           log_path=work_dir / "measure.log")
+        return [Measurement(**row) for row in json.loads(result.read_text(encoding="utf-8"))]

@@ -35,13 +35,13 @@ Updated: 2027-01-01 (JST)
 - [x] Real engine run on Linux CPU: import, 20-step training, comparison and synthesis, using 16 clips (84 s) of a synthetic voice. This shows that the pipeline works, not that the voice improves
 - [x] Resuming a stopped run from its last complete checkpoint (verified with the real engine on CPU)
 - [x] Deletion of recordings, transcripts, training data and models after revocation
+- [x] Objective measurements of a comparison: speaker similarity and speech recognition error rate (run with the real models on two sentence pairs; too few to judge quality)
 
 ## Not implemented / not verified
 
 - [ ] Voice quality after training, GPU operation, GPU memory use and duration
 - [ ] Training defaults (steps, learning rate, minimum recording length) on a real voice
-- [ ] Objective evaluation: speaker similarity, ASR error rate
-- [ ] Cleanup of recordings left unregistered when the recorder is interrupted before confirmation
+- [ ] Pass marks for the objective measurements; they are informative only
 
 - [ ] Test suite execution in a Python 3.11+ Windows environment
 - [ ] Physical microphone and device compatibility testing on Windows

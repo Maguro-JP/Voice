@@ -81,6 +81,8 @@ flowchart LR
        myvoice judge <モデル名>
        myvoice promote <モデル名>
 
+   `compare` では声の類似度と読み誤り率も測ります。先入観を避けるため、結果は `judge` で選び終えた後に表示します。採用の合否には使いません。
+
    以前のモデルに戻すときも `promote` を使います。
 
 5. 声を出します。
@@ -93,6 +95,8 @@ flowchart LR
 |---|---|
 | LoRA | 元のモデルは変えず、小さな差分だけを学習する方式です。少ない録音でも崩れにくく、保存する量も小さく済みます |
 | loss | 予測の外れ具合です。検証 loss は学習に使っていない録音で測った値です。録音が少ないと偶然で大きく揺れるため目安に留め、採用は聞き比べで決めます |
+| 類似度 | 声の特徴を数値にして比べた近さです。1 に近いほど本人に近い値です。本人の録音同士の値を満点の目安にします |
+| 読み誤り率 | 合成した音声を音声認識にかけ、元の文章と違った文字の割合です。漢字とかなの表記の違いも誤りに数えるため、比較元との差で見ます |
 | ステップ | モデルを1回更新する単位です。増やすほど良いとは限りません |
 
 ## データの置き場所
@@ -124,6 +128,8 @@ flowchart LR
        myvoice consent revoke
        myvoice delete-data
 
+録音中の強制終了などで登録されずに残った WAV も、確認のうえで消せます。
+
 消えるのは撤回済みの録音、台詞、学習データ、モデル、聞き比べ用の音声です。取り込み元の WAV、`speak` で保存した音声、ご自身で取った控えは残ります。同意と学習を行った記録（日時と設定）も残ります。
 
 ## 使用している外部の成果物
@@ -131,4 +137,6 @@ flowchart LR
 | 名前 | ライセンス | 用途 |
 |---|---|---|
 | [Irodori-TTS](https://github.com/Aratako/Irodori-TTS) / [v5 Small](https://huggingface.co/Aratako/Irodori-TTS-v5-Small) | MIT（なりすまし禁止などの倫理条項あり） | 学習と合成。同梱はしていません |
+| [WavLM](https://huggingface.co/microsoft/wavlm-base-plus-sv) | [配布元の条件](https://github.com/microsoft/UniSpeech/blob/main/LICENSE) | 声の類似度の測定。同梱はしていません |
+| [Whisper small](https://huggingface.co/openai/whisper-small) | Apache-2.0 | 読み誤り率の測定。同梱はしていません |
 | [ITA コーパス](https://github.com/mmorise/ita-corpus) | パブリックドメイン | 収録文。同梱しています |
