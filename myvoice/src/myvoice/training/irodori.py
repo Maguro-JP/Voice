@@ -6,8 +6,11 @@ can be replaced without touching the rest of MyVoice.
 """
 from __future__ import annotations
 
+import glob
 import json
+import os
 import re
+import shutil
 import subprocess
 import zipfile
 from collections.abc import Callable, Sequence
@@ -24,6 +27,9 @@ BASE_REPO = "Aratako/Irodori-TTS-v5-Small"
 BASE_REVISION = "041d283300abd513046421c706165700e0b2c1dd"
 BASE_SIZE_BYTES = 4_747_968_826
 CODEC_REPO = "Aratako/Semantic-DACVAE-Japanese-32dim"
+# With the default path limit of Windows (260 characters), the loader of the engine fails
+# once its cache folder has a longer path than this. Calculated, not tried on Windows.
+WINDOWS_CACHE_PATH_LIMIT = 77
 # Used only to measure results; (repository, revision).
 SPEAKER_MODEL = ("microsoft/wavlm-base-plus-sv", "feb593a6c23c1cc3d9510425c29b0a14d2b07b1e")
 SPEECH_MODEL = ("openai/whisper-small", "973afd24965f72e36ca33b3055d56a652f456b4d")
@@ -55,6 +61,15 @@ def parse_progress(line: str) -> Progress | None:
         if match := pattern.match(line.strip()):
             return Progress(int(match[1]), float(match[2]), validation)
     return None
+
+
+def long_path_hint(cache: Path, *, windows: bool = os.name == "nt") -> str:
+    """What to try when reading the recordings failed and the path limit may be the cause."""
+    excess = len(str(cache)) - WINDOWS_CACHE_PATH_LIMIT
+    if not windows or excess <= 0:
+        return ""
+    return (f"\nthe path of the data folder may be too long for Windows: "
+            f"try a folder whose path is at least {excess} characters shorter (MYVOICE_HOME or --home)")
 
 
 class IrodoriEngine:
@@ -106,6 +121,18 @@ class IrodoriEngine:
                 found.append(f"tokenizer directory is missing beside {self.base_checkpoint}")
         return found
 
+    def audio_problem(self) -> str | None:
+        """Whether the engine environment can decode audio; slow, so not part of ``problems``."""
+        try:
+            result = subprocess.run([str(self.python), "-c", "from torchcodec.decoders import AudioDecoder"],
+                                    cwd=self.engine_dir, capture_output=True, text=True, timeout=300)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return f"the engine environment could not be started: {exc}"
+        if result.returncode == 0:
+            return None
+        lines = result.stderr.strip().splitlines()
+        return f"the engine cannot decode audio (is FFmpeg installed and on PATH?): {lines[-1] if lines else ''}"
+
     def fetch(self, log_path: Path) -> Path:
         """Download the public base models. No voice data is involved."""
         root: list[str] = []
@@ -131,19 +158,29 @@ class IrodoriEngine:
             for item in items:
                 stream.write(json.dumps({"audio": item.path, "text": item.transcript,
                                          "speaker": "owner"}, ensure_ascii=False) + "\n")
+        # The loader repeats the whole cache path inside a file name. A short folder keeps
+        # that below the path limit of Windows; it holds transcripts and does not outlive
+        # this step.
+        cache = work_dir.parent / "_c"
+        shutil.rmtree(cache, ignore_errors=True)
         argv = [str(self.python), "prepare_manifest.py", "--dataset", "json",
-                # A JSON list keeps paths that contain "=" or "," intact.
-                "--data-files", json.dumps([str(source)]), "--split", "train",
+                # A JSON list keeps paths that contain "=" or "," intact; the loader reads
+                # each entry as a glob pattern, so "[" must be escaped.
+                "--data-files", json.dumps([glob.escape(str(source))]), "--split", "train",
                 "--audio-column", "audio", "--text-column", "text", "--speaker-column", "speaker",
                 "--speaker-id-prefix", "myvoice",
                 "--codec-repo", CODEC_REPO, "--output-manifest", str(manifest),
                 "--latent-dir", str(work_dir / "latents"),
-                # Transcripts stay in the run directory instead of the user-wide cache.
-                "--cache-dir", str(work_dir / "cache"), "--no-progress"]
+                "--cache-dir", str(cache), "--no-progress"]
         if config.device:
             argv += ["--device", config.device]
-        run_supervised(argv, cwd=self.engine_dir, env=self._environment(offline=True),
-                       log_path=work_dir / "prepare.log", guard=guard)
+        try:
+            run_supervised(argv, cwd=self.engine_dir, env=self._environment(offline=True),
+                           log_path=work_dir / "prepare.log", guard=guard)
+        except EngineError as exc:
+            raise EngineError(f"{exc}{long_path_hint(cache)}") from exc
+        finally:
+            shutil.rmtree(cache, ignore_errors=True)
         written = sum(1 for line in manifest.read_text(encoding="utf-8").splitlines() if line.strip()) \
             if manifest.is_file() else 0
         if written != len(items):
@@ -219,7 +256,8 @@ class IrodoriEngine:
         return path
 
     def synthesize(self, text: str, *, references: Sequence[Path], adapter: Path | None,
-                   output: Path, seed: int, device: str | None = None) -> None:
+                   output: Path, seed: int, device: str | None = None,
+                   guard: Guard = lambda: None) -> None:
         output.parent.mkdir(parents=True, exist_ok=True)
         argv = [str(self.python), "infer.py", "--checkpoint", str(self.base_checkpoint),
                 # "--text=" keeps a text that starts with "-" from being read as an option.
@@ -230,9 +268,14 @@ class IrodoriEngine:
         if device:
             argv += ["--model-device", device, "--codec-device", device]
         unmarked: list[str] = []
-        run_supervised(argv, cwd=self.engine_dir, env=self._environment(offline=True),
-                       log_path=output.with_suffix(".log"),
-                       on_line=lambda line: unmarked.append(line) if _WATERMARK_WARNING in line else None)
+        try:
+            run_supervised(argv, cwd=self.engine_dir, env=self._environment(offline=True),
+                           log_path=output.with_suffix(".log"), guard=guard,
+                           on_line=lambda line: unmarked.append(line) if _WATERMARK_WARNING in line else None)
+            guard()  # A withdrawal during the last seconds must not leave speech behind.
+        except BaseException:
+            output.unlink(missing_ok=True)  # No half-made speech stays behind.
+            raise
         if unmarked:
             output.unlink(missing_ok=True)
             raise EngineError("the synthetic-speech watermark could not be embedded, so the audio was "
@@ -241,7 +284,7 @@ class IrodoriEngine:
             raise EngineError(f"the engine did not write {output}")
 
     def measure(self, clips: Sequence[tuple[Path, str]], *, real: Sequence[Path],
-                work_dir: Path) -> list[Measurement]:
+                work_dir: Path, guard: Guard = lambda: None) -> list[Measurement]:
         request, result = work_dir / "measure-request.json", work_dir / "measure-result.json"
         request.write_text(json.dumps({
             "real": [str(path) for path in real],
@@ -251,5 +294,5 @@ class IrodoriEngine:
         with as_file(files("myvoice").joinpath("data/measure_speech.py")) as script:
             run_supervised([str(self.python), str(script), str(request), str(result)],
                            cwd=self.engine_dir, env=self._environment(offline=True),
-                           log_path=work_dir / "measure.log")
+                           log_path=work_dir / "measure.log", guard=guard)
         return [Measurement(**row) for row in json.loads(result.read_text(encoding="utf-8"))]

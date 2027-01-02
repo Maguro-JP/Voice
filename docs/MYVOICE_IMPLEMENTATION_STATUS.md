@@ -1,6 +1,6 @@
 # MyVoice Implementation Status
 
-Updated: 2027-01-01 (JST)
+Updated: 2027-01-02 (JST)
 
 ## Implemented in this foundation branch
 
@@ -33,9 +33,27 @@ Updated: 2027-01-01 (JST)
 - [x] `myvoice` command line from consent to speech
 - [x] Test suite executed on Linux with Python 3.13; training tests use stand-in engine scripts, and the adapter's options are checked against the source of the pinned engine revision
 - [x] Real engine run on Linux CPU: import, 20-step training, comparison and synthesis, using 16 clips (84 s) of a synthetic voice. This shows that the pipeline works, not that the voice improves
+- [x] Real engine run of the two-stage flow on Linux CPU: `start` continuing a stopped run and adopting the base voice, then `improve` on 19 imported clips (117 s, 8 steps) with an interrupted and resumed listening comparison, the switch, and synthesis with the new voice. Recordings were imported, not taken with a microphone
 - [x] Resuming a stopped run from its last complete checkpoint (verified with the real engine on CPU)
 - [x] Deletion of recordings, transcripts, training data and models after revocation
 - [x] Objective measurements of a comparison: speaker similarity and speech recognition error rate (run with the real models on two sentence pairs; too few to judge quality)
+- [x] Two-stage flow: `myvoice start` records a spoken consent statement and creates the base voice; `myvoice improve` adds recordings, retrains on everything and switches only after a won blind comparison
+- [x] `myvoice status`: current state and the next command
+- [x] Consent is read from the ledger alone; revoking withdraws every grant in force; only one consent dialogue can run at a time
+- [x] Takes that fail or cannot be registered leave no audio file; a failed take can be repeated on the spot
+- [x] Interrupted rounds continue where they stopped: training from its checkpoint, listening from the first open pair, switching without asking again
+- [x] Deletion never removes more than was confirmed, per category (file and metadata, or metadata only)
+- [x] Data folders of the earlier version (consent named in the settings file) are taken over: a withdrawal made there stays in force
+- [x] Consent is checked once more when synthesized speech is complete, during imports, and before a comparison is judged
+- [x] A recording that cannot start (no microphone, wrong device number, missing audio library) ends the command with advice and leaves no file (checked with the real audio library on Linux without a microphone; a device that opens but does not start only with a stand-in)
+- [x] `status`, `start` and `improve` notice work that is running in another window; a stopped run is named before pending reviews
+- [x] `myvoice recordings` names why a recording is left out of training
+- [x] A round trains again when recordings or transcripts changed, counts its recording target from the last training, and a first voice made step by step is adopted by `start`
+- [x] The next attempt after a stopped training takes over its settings, also when the recordings changed in between; exceptions are options given again and a device on which nothing was saved
+- [x] A round left before its recording target asks before training; once every prompt is read, importing is suggested
+- [x] A voice whose recordings were moved is reported as such, with the way to get it back
+- [x] `judge` and `promote` refuse a comparison made with a voice that is no longer in use, before anything is asked
+- [x] Findings about a recording (level, clipping, silence) are shown in plain Japanese
 
 ## Not implemented / not verified
 
@@ -46,10 +64,12 @@ Updated: 2027-01-01 (JST)
 - [ ] Test suite execution in a Python 3.11+ Windows environment
 - [ ] Physical microphone and device compatibility testing on Windows
 - [ ] Real identity verification and liveness detection
-- [ ] Consent UI and user-facing revocation workflow
+- [ ] Consent UI beyond the command line
+- [ ] Spoken consent: the statement is recorded and confirmed by the owner, but not checked by speech recognition or speaker verification
 - [ ] VAD, diarization, transcription, forced alignment, denoising
 - [ ] Production-grade phoneme and prosody coverage analysis
-- [ ] Conversation-source ingestion and continuous learning
+- [ ] Conversation-source ingestion
+- [ ] Moving the data folder: recordings are stored with absolute paths
 - [ ] Windows desktop GUI and global typing integration
 
 ## Next order

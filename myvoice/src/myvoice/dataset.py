@@ -55,6 +55,9 @@ def _digest_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+digest_file = _digest_file
+
+
 def verify_asset_audio(asset: DatasetAsset) -> None:
     """Raise unless the recording is still the file that was registered."""
     path = Path(asset.local_path)
@@ -206,13 +209,24 @@ class DatasetRegistry:
             """, (transcript, asset_id))
         return self.get(asset_id)
 
+    def relocate(self, asset_id: str, path: str | Path) -> DatasetAsset:
+        """Point a recording to the place its unchanged audio file was moved to."""
+        file_path = Path(path).expanduser().resolve(strict=True)
+        if _digest_file(file_path) != self.get(asset_id).sha256:
+            raise ValueError("the file holds different audio than the registered recording")
+        with closing(self._connect()) as db, db:
+            db.execute("UPDATE dataset_assets SET local_path=? WHERE asset_id=?", (str(file_path), asset_id))
+        return self.get(asset_id)
+
     def forget(self, asset_id: str) -> None:
         """Remove a recording's metadata, transcript and review notes. Files are not touched."""
         with closing(self._connect()) as db, db:
             db.execute("DELETE FROM dataset_review_events WHERE asset_id=?", (asset_id,))
             db.execute("DELETE FROM dataset_assets WHERE asset_id=?", (asset_id,))
 
-    def review(self, asset_id: str, *, approve: bool, reviewer: str, note: str = "") -> DatasetAsset:
+    def review(self, asset_id: str, *, approve: bool, reviewer: str, note: str = "",
+               redo: bool = False) -> DatasetAsset:
+        """Record a decision. ``redo`` replaces an earlier one; both stay in the review events."""
         if not reviewer.strip():
             raise ValueError("reviewer must not be empty")
         now = datetime.now(timezone.utc)
@@ -221,12 +235,12 @@ class DatasetRegistry:
             row = db.execute("SELECT * FROM dataset_assets WHERE asset_id=?", (asset_id,)).fetchone()
             if row is None:
                 raise KeyError(f"unknown dataset asset: {asset_id}")
-            if row["review_status"] != ReviewStatus.PENDING.value:
+            if row["review_status"] != ReviewStatus.PENDING.value and not redo:
                 raise ValueError("only pending assets can be reviewed")
             cursor = db.execute("""
                 UPDATE dataset_assets SET review_status=?, reviewed_at=?, reviewer=?, review_note=?
-                WHERE asset_id=? AND review_status='pending'
-            """, (status.value, now.isoformat(), reviewer.strip(), note, asset_id))
+                WHERE asset_id=? AND review_status=?
+            """, (status.value, now.isoformat(), reviewer.strip(), note, asset_id, row["review_status"]))
             if cursor.rowcount != 1:
                 raise ValueError("asset review state changed concurrently")
             db.execute("""

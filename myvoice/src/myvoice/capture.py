@@ -1,5 +1,6 @@
 """Explicit local microphone recording with a lazy sounddevice adapter."""
 from __future__ import annotations
+from contextlib import suppress
 from dataclasses import dataclass
 from array import array
 import math
@@ -98,10 +99,19 @@ class RecordingController:
             self._writer = Thread(target=self._write_wav, name="myvoice-wav-writer", daemon=True)
             self._writer.start()
             self._stream.start(self._on_audio, self._on_error)
-        except BaseException:
+        except BaseException as exc:
+            if self._stream is not None:
+                with suppress(Exception):
+                    self._stream.stop()  # Release the device that was opened.
             self._finish_writer()
             with self._lock:
                 self._state, self._stream, self._writer = RecordingState.IDLE, None, None
+            with suppress(OSError):
+                output.unlink(missing_ok=True)  # Made by this call: it did not exist before.
+            if isinstance(exc, Exception) and not isinstance(exc, RecordingError):
+                # Audio libraries have error types of their own, for instance for a device
+                # number that does not exist.
+                raise RecordingError(str(exc) or type(exc).__name__) from exc
             raise
 
     def _on_audio(self, pcm16: bytes) -> None:
@@ -211,22 +221,31 @@ class RecordingController:
             raise RecordingError("no audio frames were captured")
         return RecordingResult(path, rate, channels, 2, frames, frames / rate)
 
-def list_input_devices() -> list[InputDevice]:
-    """Enumerate input devices. Requires the optional audio dependency."""
+def _audio_library():
+    """The optional audio dependency, or a RecordingError that says what is missing."""
     try:
-        import sounddevice as sd
+        import sounddevice
     except ImportError as exc:
         raise RecordingError("install myvoice[audio] for microphone support") from exc
+    except OSError as exc:  # The package is installed, but the PortAudio library it loads is not.
+        raise RecordingError(f"the audio library could not be loaded: {exc}") from exc
+    return sounddevice
+
+
+def list_input_devices() -> list[InputDevice]:
+    """Enumerate input devices. Requires the optional audio dependency."""
+    sd = _audio_library()
+    try:
+        found = list(sd.query_devices())
+    except sd.PortAudioError as exc:
+        raise RecordingError(str(exc)) from exc
     return [InputDevice(i, str(d["name"]), int(d["max_input_channels"]), int(d["default_samplerate"]))
-            for i, d in enumerate(sd.query_devices()) if int(d.get("max_input_channels", 0)) > 0]
+            for i, d in enumerate(found) if int(d.get("max_input_channels", 0)) > 0]
 
 class SoundDeviceInput:
     """PortAudio adapter. Callback forwards raw PCM16 blocks to the writer queue."""
     def __init__(self, *, sample_rate_hz: int, channels: int, device: int | None = None):
-        try:
-            import sounddevice as sd
-        except ImportError as exc:
-            raise RecordingError("install myvoice[audio] for microphone support") from exc
+        sd = _audio_library()
         self._stream = sd.RawInputStream(samplerate=sample_rate_hz, channels=channels,
                                          dtype="int16", device=device, callback=self._callback)
         self._on_audio = None

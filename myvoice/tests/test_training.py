@@ -2,6 +2,7 @@ import ast
 import os
 import shutil
 import struct
+import subprocess
 import sys
 import threading
 import time
@@ -50,7 +51,7 @@ def engine(tmp_path, monkeypatch):
     monkeypatch.setattr(IrodoriEngine, "version", lambda self: irodori.SUPPORTED_COMMIT)
     monkeypatch.delenv("FAKE_ENGINE", raising=False)
     # The measuring script needs machine learning libraries; stand in for its results.
-    monkeypatch.setattr(IrodoriEngine, "measure", lambda self, clips, *, real, work_dir: [
+    monkeypatch.setattr(IrodoriEngine, "measure", lambda self, clips, *, real, work_dir, guard=None: [
         Measurement(1.0, 0.0) if path in real else
         Measurement(0.5, 0.2) if "|None|" in path.read_text(encoding="utf-8") else Measurement(0.8, 0.1)
         for path, text in clips])
@@ -68,7 +69,6 @@ def grant_consent(space):
     grant = space.ledger.issue(issue_grant(
         subject_id=cli.SUBJECT_ID, scopes={ConsentScope.BASE_VOICE_TRAINING}, identity_verified=True,
         explicitly_approved=True, policy_version="test"))
-    space.update_settings(grant_id=grant.grant_id)
     return grant.grant_id
 
 
@@ -76,7 +76,7 @@ def add_recording(space, index, *, text=None, seconds=8, approve=True):
     asset_id = f"clip-{index:03d}"
     path = write_wav(space.home / "recordings" / f"{asset_id}.wav", 1000 + index, seconds)
     space.registry.register(path, asset_id=asset_id, subject_id=cli.SUBJECT_ID, duration_seconds=seconds,
-                            sample_rate_hz=16000, consent_grant_id=space.settings()["grant_id"],
+                            sample_rate_hz=16000, consent_grant_id=space.grant_id(),
                             transcript=text if text is not None else f"文章その{index}です。")
     if approve:
         space.registry.review(asset_id, approve=True, reviewer="owner")
@@ -145,7 +145,7 @@ def test_training_refuses_small_dataset(workspace):
 def test_new_consent_does_not_revive_recordings_of_a_revoked_one(workspace):
     for index in range(20):
         add_recording(workspace, index)
-    workspace.ledger.revoke(workspace.settings()["grant_id"])
+    workspace.ledger.revoke(workspace.grant_id())
     with pytest.raises(DatasetNotReady, match="consent_not_active"):
         build_snapshot(workspace.registry, subject_id=cli.SUBJECT_ID)
     grant_consent(workspace)
@@ -243,7 +243,7 @@ def test_resume_refuses_changed_recordings_and_revoked_consent(service, workspac
     workspace.registry.review(item.asset_id, approve=True, reviewer="owner")
     with pytest.raises(ValueError, match="changed after"):
         service.resume(run_id)
-    workspace.ledger.revoke(workspace.settings()["grant_id"])
+    workspace.ledger.revoke(workspace.grant_id())
     with pytest.raises(ConsentError):
         service.resume(run_id)
     assert service.store.run(run_id).status is RunStatus.FAILED
@@ -268,7 +268,7 @@ def test_revoking_consent_stops_running_training(service, workspace, monkeypatch
     def revoke_once_running():
         while not (pid_file.exists() and pid_file.read_text()):
             time.sleep(0.05)
-        workspace.ledger.revoke(workspace.settings()["grant_id"])
+        workspace.ledger.revoke(workspace.grant_id())
 
     thread = threading.Thread(target=revoke_once_running)
     thread.start()
@@ -331,7 +331,7 @@ def test_revoked_consent_blocks_speaking_comparing_and_promoting(service, worksp
     model = train(service)
     service.speak(model, "-こんにちは", tmp_path / "ok.wav")
     assert (tmp_path / "ok.wav").read_text(encoding="utf-8").startswith("-こんにちは|")
-    workspace.ledger.revoke(workspace.settings()["grant_id"])
+    workspace.ledger.revoke(workspace.grant_id())
     for action in (lambda: service.speak(model, "こんにちは", tmp_path / "no.wav"),
                    lambda: service.compare(model.model_id), lambda: service.promote(model.model_id)):
         with pytest.raises(ConsentError):
@@ -402,7 +402,7 @@ def test_same_file_can_be_imported_again_under_a_new_consent(workspace, tmp_path
     run = lambda: cli.main(["--home", str(workspace.home), "import", str(source), "--text", "こんにちは。"])
     run(); run()
     assert len(workspace.registry.list_assets()) == 1
-    workspace.ledger.revoke(workspace.settings()["grant_id"])
+    workspace.ledger.revoke(workspace.grant_id())
     grant_id = grant_consent(workspace)
     run(); run()
     assets = workspace.registry.list_assets()
@@ -475,7 +475,7 @@ def test_delete_data_removes_only_revoked_data(service, workspace, tmp_path, mon
     service.compare(old.model_id)
     assert run() == 0 and len(workspace.registry.list_assets()) == 21  # Consent is active.
 
-    workspace.ledger.revoke(workspace.settings()["grant_id"])
+    workspace.ledger.revoke(workspace.grant_id())
     grant_consent(workspace)
     for index in range(100, 120):
         add_recording(workspace, index)
@@ -499,6 +499,53 @@ def test_delete_data_removes_only_revoked_data(service, workspace, tmp_path, mon
         service.resume(old.run_id)
     capsys.readouterr()
     assert run() == 0 and "対象はありません" in capsys.readouterr().out
+
+
+def test_failed_preparation_names_the_path_limit_of_windows_only_when_it_applies(tmp_path):
+    short, long = Path("C:/d/runs/_c"), Path("C:/" + "d" * 70 + "/runs/_c")
+    assert irodori.long_path_hint(short, windows=True) == ""
+    assert irodori.long_path_hint(long, windows=False) == ""
+    assert f"at least {len(str(long)) - 77} characters shorter" in irodori.long_path_hint(long, windows=True)
+
+
+# Needs the installed engine environment (its Python with torch); skipped without it
+
+def _engine_python() -> Path | None:
+    if "IRODORI_TTS_DIR" not in os.environ:
+        return None
+    python = IrodoriEngine(os.environ["IRODORI_TTS_DIR"]).python
+    return python if python.exists() else None
+
+
+_CUTS = """
+import sys
+import torch
+sys.path.insert(0, sys.argv[1])
+from measure_speech import RATE, pieces
+
+torch.manual_seed(0)
+assert [len(part) for part in pieces(torch.randn(30 * RATE))] == [30 * RATE]
+for seconds in (30.1, 30.3, 31.0, 49.9, 50.1, 60.0, 75.2, 100.0):
+    wave = torch.randn(int(seconds * RATE))
+    count = -(-len(wave) // (25 * RATE))
+    quiet = [len(wave) * k // count + RATE for k in range(1, count)]  # A pause 1 s after each even cut.
+    for middle in quiet:
+        wave[middle - RATE // 5:middle + RATE // 5] *= 0.001
+    parts = pieces(wave)
+    assert torch.equal(torch.cat(list(parts)), wave), seconds
+    assert len(parts) == count and all(10 * RATE <= len(part) <= 30 * RATE for part in parts), seconds
+    ends = torch.tensor([len(part) for part in parts]).cumsum(0)[:-1].tolist()
+    assert all(abs(end - middle) < RATE // 5 for end, middle in zip(ends, quiet)), (seconds, ends, quiet)
+print("ok")
+"""
+
+
+@pytest.mark.skipif(_engine_python() is None, reason="needs the installed engine environment")
+def test_real_engine_environment_cuts_long_clips_at_pauses():
+    script = Path(irodori.__file__).parent.parent / "data"
+    result = subprocess.run([str(_engine_python()), "-c", _CUTS, str(script)], capture_output=True, text=True,
+                            timeout=600)
+    assert result.stdout.strip() == "ok", result.stderr[-2000:]
 
 
 # Compatibility with the real engine source; needs its checkout but none of its dependencies

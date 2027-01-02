@@ -8,6 +8,7 @@ recordings; a real recording is compared with the others) and ``cer`` (character
 rate of a speech recognizer against the intended text).
 """
 import json
+import math
 import re
 import sys
 import unicodedata
@@ -42,6 +43,24 @@ def character_error_rate(expected, heard):
     return row[-1] / max(1, len(expected))
 
 
+def pieces(wave):
+    """Cut a clip into parts of at most 30 seconds, which is what Whisper hears at a time.
+
+    The parts are about equal and each cut sits at the quietest moment nearby. A short
+    remainder would be "recognized" as a sentence nobody said, and a cut inside a word
+    costs characters on both sides.
+    """
+    if len(wave) <= 30 * RATE:
+        return [wave]
+    count, reach, step = math.ceil(len(wave) / (25 * RATE)), int(2.5 * RATE), RATE // 10
+    cuts = []
+    for k in range(1, count):
+        start = len(wave) * k // count - reach
+        loudness = wave[start:start + 2 * reach].unfold(0, step, step).square().mean(1)
+        cuts.append(start + int(loudness.argmin()) * step + step // 2)
+    return wave.tensor_split(cuts)
+
+
 @torch.inference_mode()
 def main(request_path, result_path):
     with open(request_path, encoding="utf-8") as stream:
@@ -65,9 +84,8 @@ def main(request_path, result_path):
     for clip in request["clips"]:
         others = [embeddings[path] for path in request["real"] if path != clip["path"]]
         similarity = float(torch.cosine_similarity(embeddings[clip["path"]], torch.stack(others).mean(0), dim=0))
-        # Whisper hears 30 seconds at a time; longer clips are recognized in pieces.
         heard = ""
-        for piece in audio[clip["path"]].split(30 * RATE):
+        for piece in pieces(audio[clip["path"]]):
             features = processor(piece.numpy(), sampling_rate=RATE, return_tensors="pt").input_features
             tokens = recognizer.generate(features, language="ja", task="transcribe")
             heard += processor.batch_decode(tokens, skip_special_tokens=True)[0]

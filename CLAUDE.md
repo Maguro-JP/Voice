@@ -11,6 +11,7 @@
 - `docs/TRAINING.md`: 収録から学習・発声までの使い方と仕組み。
 - `docs/MYVOICE_IMPLEMENTATION_STATUS.md`: 実装済み・未検証の一覧。機能を足したら更新する。
 - `myvoice/`: Python パッケージ。標準ライブラリだけで動く状態を保つ（マイクのみ任意依存）。
+- `myvoice/src/myvoice/`: `cli.py` はコマンドの定義、`guided.py` は 2 段階の流れ（`start` と `improve`）、`steps.py` は両方が使う対話の手順、`workspace.py` はデータの置き場所。
 - `myvoice/src/myvoice/training/`: 学習。エンジン固有の処理は `irodori.py` だけに置く。
 
 ## 守ること
@@ -27,3 +28,4 @@
     pytest
     # エンジンのオプションとの照合（エンジンのソースだけで動く。依存の導入は不要）
     IRODORI_TTS_DIR=/path/to/Irodori-TTS pytest -k real_engine
+    # エンジンの環境（.venv）も入っていれば、測定用スクリプトの試験も動く。無ければスキップされる

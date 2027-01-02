@@ -137,9 +137,10 @@ class TrainingStore:
                        (RunStatus.INTERRUPTED, _now(), RunStatus.RUNNING))
 
     def reopen_run(self, run_id: str) -> None:
+        """Mark a stopped run as running again. It becomes the latest run."""
         with closing(self._connect()) as db, db:
-            db.execute("UPDATE training_runs SET status=?, finished_at=NULL, detail=NULL WHERE run_id=?",
-                       (RunStatus.RUNNING, run_id))
+            db.execute("UPDATE training_runs SET status=?, started_at=?, finished_at=NULL, detail=NULL "
+                       "WHERE run_id=?", (RunStatus.RUNNING, _now(), run_id))
 
     def run(self, run_id: str) -> TrainingRun:
         for run in self.runs():
@@ -202,16 +203,31 @@ class TrainingStore:
         return next((m for m in self.models()
                      if m.subject_id == subject_id and m.status is ModelStatus.PROMOTED), None)
 
-    def promote(self, model_id: str) -> VoiceModel:
-        """Make a model the active one. Promoting an older model again is the rollback."""
+    def promote(self, model_id: str, *, baseline: str | None = None, first: bool = False) -> VoiceModel:
+        """Make a model the active one. Promoting an older model again is the rollback.
+
+        ``baseline`` names what a candidate must have been compared with: the voice in use,
+        or "untrained". ``first`` admits the very first voice, which has no predecessor to
+        be compared with.
+        """
         model = self.model(model_id)
-        votes = [pair.vote for pair in self.pairs(model_id)]
-        if not votes or None in votes:
-            raise PromotionBlocked("every comparison pair must be judged before promotion")
-        wins, losses = votes.count(Vote.TRAINED), votes.count(Vote.BASELINE)
-        if wins <= losses:
-            raise PromotionBlocked(
-                f"the trained model was not preferred over its baseline ({wins} wins, {losses} losses)")
+        if model.status is ModelStatus.DELETED:
+            raise PromotionBlocked("the data of this model was deleted")
+        if model.status is ModelStatus.PROMOTED:
+            return model
+        pairs = self.pairs(model_id)
+        votes = [pair.vote for pair in pairs]
+        # A retired model was in use before; going back to it needs no new decision.
+        if not first and model.status is not ModelStatus.RETIRED:
+            if not votes or None in votes:
+                raise PromotionBlocked("every comparison pair must be judged before promotion")
+            if model.status is ModelStatus.CANDIDATE and baseline is not None and \
+                    {pair.baseline for pair in pairs} != {baseline}:
+                raise PromotionBlocked("the voice in use changed after this comparison; compare again")
+            wins, losses = votes.count(Vote.TRAINED), votes.count(Vote.BASELINE)
+            if wins <= losses:
+                raise PromotionBlocked(
+                    f"the trained model was not preferred over its baseline ({wins} wins, {losses} losses)")
         with closing(self._connect()) as db, db:
             now = _now()
             for old in db.execute("SELECT model_id FROM voice_models WHERE subject_id=? AND status=? "

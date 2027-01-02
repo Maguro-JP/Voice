@@ -8,7 +8,7 @@ from pathlib import Path
 
 
 class TrainingInProgress(RuntimeError):
-    pass
+    """Another process holds the lock: training, a comparison, a deletion or a recording session."""
 
 
 @contextmanager

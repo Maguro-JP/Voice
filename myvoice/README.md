@@ -13,6 +13,7 @@ The `myvoice` command covers the whole path from consent to a trained voice; see
 Requires Python 3.11+. From this directory:
 
     py -m venv .venv
+    Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned -Force   # allows Activate.ps1 in this window only
     .\.venv\Scripts\Activate.ps1
     python -m pip install -e ".[dev,audio]"
     pytest

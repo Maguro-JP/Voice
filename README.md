@@ -20,7 +20,7 @@
 
 ## Getting started
 
-声の収録・学習・聞き比べ・発声を行うコマンド `myvoice` を利用できます。手順は [docs/TRAINING.md](docs/TRAINING.md)、実装と検証の状況は [docs/MYVOICE_IMPLEMENTATION_STATUS.md](docs/MYVOICE_IMPLEMENTATION_STATUS.md) を参照してください。
+声の収録・学習・聞き比べ・発声を行うコマンド `myvoice` を利用できます。最初の収録で同意とベースの声を作り（`myvoice start`）、その後は録音を足して精度を上げていきます（`myvoice improve`）。手順は [docs/TRAINING.md](docs/TRAINING.md)、実装と検証の状況は [docs/MYVOICE_IMPLEMENTATION_STATUS.md](docs/MYVOICE_IMPLEMENTATION_STATUS.md) を参照してください。
 
 ## Design
 

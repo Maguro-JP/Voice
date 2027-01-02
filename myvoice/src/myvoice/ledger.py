@@ -80,6 +80,10 @@ class ConsentLedger:
             ).fetchone()
         if row is None:
             raise ConsentError("consent grant is missing or has been revoked")
+        return self._grant(row)
+
+    @staticmethod
+    def _grant(row: sqlite3.Row) -> ConsentGrant:
         return ConsentGrant(
             grant_id=row["grant_id"],
             subject_id=row["subject_id"],
@@ -87,7 +91,17 @@ class ConsentLedger:
             policy_version=row["policy_version"],
             verified_at=datetime.fromisoformat(row["verified_at"]),
             approved_at=datetime.fromisoformat(row["approved_at"]),
+            revoked_at=datetime.fromisoformat(row["revoked_at"]) if row["revoked_at"] else None,
         )
+
+    def grants(self, subject_id: str) -> list[ConsentGrant]:
+        """Every grant of a subject, oldest first, revoked ones included."""
+        with closing(self._connect()) as db:
+            rows = db.execute(
+                "SELECT * FROM consent_grants WHERE subject_id = ? ORDER BY approved_at, rowid",
+                (subject_id,),
+            ).fetchall()
+        return [self._grant(row) for row in rows]
 
     def require(self, grant_id: str, scope: ConsentScope) -> ConsentGrant:
         grant = self.get_active(grant_id)

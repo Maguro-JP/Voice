@@ -46,15 +46,19 @@ def inspect_wav(path: str | Path, *, silence_threshold_dbfs: float = -45.0,
     if window_ms < 5 or window_ms > 1000:
         raise ValueError("window_ms must be between 5 and 1000")
     file_path = Path(path)
-    with wave.open(str(file_path), "rb") as wav:
-        channels, rate, width = wav.getnchannels(), wav.getframerate(), wav.getsampwidth()
-        frame_count = wav.getnframes()
-        frames = wav.readframes(frame_count)
+    try:
+        with wave.open(str(file_path), "rb") as wav:
+            channels, rate, width = wav.getnchannels(), wav.getframerate(), wav.getsampwidth()
+            frame_count = wav.getnframes()
+            frames = wav.readframes(frame_count)
+    except (wave.Error, EOFError) as exc:
+        # Compressed, floating-point and empty files end here.
+        raise ValueError(f"not an uncompressed PCM WAV file ({exc or 'no data'})") from exc
     if rate <= 0 or channels <= 0:
         raise ValueError("invalid WAV metadata")
     frame_bytes = channels * width
-    if len(frames) % frame_bytes:
-        raise ValueError("WAV contains an incomplete audio frame")
+    if len(frames) != frame_count * frame_bytes:
+        raise ValueError("WAV holds less audio than its header announces")
     samples = _decode_pcm(frames, width)
     if not samples:
         raise ValueError("WAV contains no audio samples")
